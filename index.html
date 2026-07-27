@@ -1,0 +1,3255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#040204">
+<title>Notre Histoire — Vaishnavi &amp; Sameer</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;
+    -webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+  html,body{height:100%;width:100%;background:#040204;overflow:hidden;
+    touch-action:none;overscroll-behavior:none;font-family:'Courier New',monospace}
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+  canvas{image-rendering:pixelated;image-rendering:crisp-edges;background:#040204;display:block}
+
+  /* ---- touch controls: live in the side margins, over the black bars ---- */
+  #touch{position:fixed;inset:0;z-index:10;pointer-events:none;display:none}
+  @media (pointer:coarse){#touch{display:block}}
+
+  /* left thumb joystick */
+  #stick{position:absolute;left:max(14px,env(safe-area-inset-left));bottom:16px;
+    width:130px;height:130px;border-radius:50%;pointer-events:auto;touch-action:none;
+    background:rgba(0,120,144,0.14);border:3px solid rgba(72,204,200,0.55)}
+  #knob{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px 0 0 -28px;
+    border-radius:50%;background:rgba(72,204,200,0.85);border:3px solid #FCFCFC;
+    box-shadow:0 3px 0 rgba(4,2,4,0.4);transition:none}
+
+  /* right action button */
+  #bOK{position:absolute;right:max(16px,env(safe-area-inset-right));bottom:34px;
+    width:92px;height:92px;border-radius:50%;pointer-events:auto;touch-action:none;
+    background:rgba(252,116,180,0.9);border:4px solid #FCFCFC;color:#FCFCFC;
+    font-family:inherit;font-weight:bold;font-size:20px;box-shadow:0 4px 0 rgba(4,2,4,0.45)}
+  #bOK:active{transform:translateY(3px);box-shadow:0 1px 0 rgba(4,2,4,0.45)}
+  #bOK small{display:block;font-size:8px;letter-spacing:1px;margin-top:2px;opacity:.85}
+
+  /* small run pip above the joystick (auto-run when you push full-tilt, this just shows it) */
+  #runInd{position:absolute;left:max(20px,env(safe-area-inset-left));bottom:154px;
+    color:#FBB904;font-size:9px;font-weight:bold;pointer-events:none;opacity:0}
+
+  /* fullscreen toggle, top-right */
+  #fsBtn{position:absolute;top:max(10px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));
+    width:38px;height:38px;border-radius:8px;pointer-events:auto;
+    background:rgba(4,2,4,0.55);border:2px solid rgba(252,252,252,0.6);color:#FCFCFC;
+    font-size:16px;line-height:1}
+
+  /* rotate-to-landscape nudge (portrait only, touch only) */
+  #rotate{position:fixed;inset:0;z-index:50;display:none;flex-direction:column;
+    align-items:center;justify-content:center;background:#040204;color:#FCFCFC;
+    text-align:center;padding:24px;font-size:15px;line-height:1.8}
+  #rotate .big{font-size:34px;margin-bottom:14px;color:#FC74B4}
+  #rotate .sub{font-size:11px;color:#48CCC8;margin-top:10px}
+  @media (pointer:coarse) and (orientation:portrait){ #rotate{display:flex} #touch{display:none} }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="cv" width="256" height="240"></canvas></div>
+
+<div id="touch">
+  <div id="stick"><div id="knob"></div></div>
+  <div id="runInd">RUN</div>
+  <button id="bOK">♥<small>OK</small></button>
+  <button id="fsBtn">⛶</button>
+</div>
+
+<div id="rotate">
+  <div class="big">↻</div>
+  Turn your phone sideways<br>to play 💛
+  <div class="sub">Notre Histoire · Vaishnavi &amp; Sameer</div>
+</div>
+
+<script>
+"use strict";
+/* =====================================================================
+   SAINT-DENIS RUN — PHASE 1: TOP-DOWN ENGINE
+   dual NES palettes · dither tile factory · input · 8-dir movement ·
+   feet-only AABB collision · Y-sorted renderer · camera + trauma² shake ·
+   2D chunk streaming · test sprite on the streets of Saint-Denis
+   ===================================================================== */
+
+/* ======================= CONFIG & PALETTES ======================= */
+const PALETTE = {
+  bg: {
+    void_  : '#040204',  // outline / asphalt shadow
+    grassL : '#2C6410',  // grass lit pixel
+    grassS : '#0C2C00',  // grass shadow pixel
+    ground : '#303000',  // pavement / ground base
+    rockL  : '#6C5D28',  // rock / tree / concrete lit
+    rockS  : '#180800',  // rock shadow
+    brick  : '#804800',  // building brick mid
+    brickS : '#401800',  // brick shadow
+    waterD : '#0000A8',  // canal deep
+    waterH : '#4C50E4',  // wave highlight
+    metal  : '#007890',  // tram / rails / signage
+    metalH : '#48CCC8',  // metal highlight
+    tuft   : '#80D000',  // bright foliage
+    white  : '#FCFCFC',  // concrete / lights
+    gold   : '#FBB904',  // hazards / lit windows
+    lime   : '#B8E023',  // INTERACTABLES ONLY — reserved
+  },
+  sprite: {
+    outline: '#000000',
+    skin   : '#D89C28',
+    skinH  : '#F08068',
+    blue   : '#4834E8',  // Vaishnavi kurti / hair streak
+    maroon : '#A02C18',  // Sameer shirt
+    salmon : '#F08068',
+    teal   : '#007890',
+    white  : '#FCFCFC',
+  },
+};
+
+const CONFIG = {
+  VW: 256, VH: 240, TILE: 8,
+  CHUNK_T: 32,                 // 32×32 tiles per chunk (256×256 px)
+  STREAM_R: 1,                 // chunk radius kept loaded around camera
+  // movement (px/s, px/s²)
+  WALK_SPEED: 72,
+  RUN_SPEED: 122,
+  ACCEL: 900,
+  FRICTION: 1100,
+  // camera
+  CAM_LERP: 7,
+  MAX_SHAKE: 10,
+  TRAUMA_DECAY: 1/1.5,
+  // loop
+  STEP: 1/60,
+  SEED: 93200,                 // Saint-Denis, obviously
+  // world layout (in chunk coords)
+  ROAD_ROWS: [13,14,15,16,17], // every chunk carries the east–west avenue
+  RAIL_ROW: 15,                // tram T1 rails set into it
+  CANAL_PERIOD: 6,             // every 6th chunk column is the Canal Saint-Denis
+  PX_PER_M: 4,                 // 4 world px ≈ 1 metre for distance readouts
+};
+
+const DIFFICULTIES = {
+  CALME:    { label:'CALME',    meterMul:0.6, densityMul:0.7, decayMul:1.4 },
+  NORMAL:   { label:'NORMAL',   meterMul:1.0, densityMul:1.0, decayMul:1.0 },
+  BANLIEUE: { label:'BANLIEUE', meterMul:1.5, densityMul:1.4, decayMul:0.7 },
+};
+
+/* ============================= SAVE / LOAD ============================= */
+/* Persists to localStorage under one key, wrapped so it degrades to an
+   in-memory object if storage is blocked (e.g. inside a sandbox). */
+const Save = {
+  KEY: 'saint_denis_run_v1',
+  mem: null,
+  defaults(){ return { chapter:1, checkpoint:0, cpX:null, cpY:null,
+    difficulty:'NORMAL', routeMode:'ON', muted:false, seenControls:false, ending:null }; },
+  load(){
+    try { const s = localStorage.getItem(this.KEY);
+      this.mem = s ? Object.assign(this.defaults(), JSON.parse(s)) : this.defaults(); }
+    catch(e){ this.mem = this.defaults(); }
+    return this.mem;
+  },
+  save(patch){
+    this.mem = Object.assign(this.mem || this.defaults(), patch || {});
+    try { localStorage.setItem(this.KEY, JSON.stringify(this.mem)); } catch(e){}
+    return this.mem;
+  },
+  get(){ return this.mem || this.load(); },
+  clear(){ try { localStorage.removeItem(this.KEY); } catch(e){} this.mem = this.defaults(); },
+};
+
+const Difficulty = {
+  cur: 'NORMAL',
+  set(name){ if (DIFFICULTIES[name]){ this.cur = name; Save.save({ difficulty:name }); } },
+  cycle(){ const k = Object.keys(DIFFICULTIES); this.set(k[(k.indexOf(this.cur)+1)%k.length]); },
+  mul(field){ return DIFFICULTIES[this.cur][field]; },
+};
+
+/* ============================== INPUT ============================== */
+const Input = (() => {
+  const down = {}, prev = {};
+  const MAP = {
+    ArrowLeft:'left', KeyA:'left', ArrowRight:'right', KeyD:'right',
+    ArrowUp:'up', KeyW:'up', ArrowDown:'down', KeyS:'down',
+    ShiftLeft:'run', ShiftRight:'run',
+    Space:'hop', KeyJ:'punch', KeyK:'kick', KeyE:'interact', KeyF:'throw',
+    Enter:'confirm', KeyP:'pause', KeyM:'mute', KeyR:'retry', KeyT:'debugShake', KeyG:'debugPath',
+    Tab:'tab', KeyO:'difficulty',
+    KeyV:'viewer', BracketRight:'meterUp', BracketLeft:'meterDown',
+    Digit1:'st1', Digit2:'st2', Digit3:'st3', Digit4:'st4', KeyL:'rain', KeyH:'horn',
+  };
+  addEventListener('keydown', e => {
+    const a = MAP[e.code]; if (!a) return;
+    down[a] = true;
+    if (['up','down','left','right','hop','confirm','tab'].includes(a)) e.preventDefault();
+  });
+  addEventListener('keyup', e => { const a = MAP[e.code]; if (a) down[a] = false; });
+  return {
+    held: a => !!down[a],
+    justPressed: a => !!down[a] && !prev[a],
+    setKey: (k, v) => { down[k] = v; },            // used by the touch joystick
+    press: (k) => { down[k] = true; setTimeout(()=>{ down[k] = false; }, 30); }, // momentary tap
+    endFrame(){ for (const k in down) prev[k] = down[k]; for (const k in prev) if (!(k in down)) prev[k] = false; },
+  };
+})();
+
+/* ==================== DITHER & TILE FACTORY ==================== */
+/* Every terrain tile is an 8×8 offscreen canvas built at load.
+   Patterns paint colorA over a colorB base. */
+const TileFactory = (() => {
+  const T = CONFIG.TILE;
+  const P = PALETTE.bg;
+  const tiles = {};
+
+  function blank(){
+    const c = document.createElement('canvas');
+    c.width = T; c.height = T;
+    const x = c.getContext('2d');
+    x.imageSmoothingEnabled = false;
+    return [c, x];
+  }
+  function px(x, X, Y, c){ x.fillStyle = c; x.fillRect(X, Y, 1, 1); }
+
+  const PATTERNS = {
+    solid   : () => true,
+    checker50: (X, Y) => (X + Y) % 2 === 0,           // 2×2 checkerboard
+    sparse25 : (X, Y) => X % 2 === 0 && Y % 2 === 0,  // one lit pixel in four
+    dense75  : (X, Y) => !(X % 2 === 0 && Y % 2 === 0),
+  };
+
+  function ditherTile(colorA, colorB, pattern){
+    const [c, x] = blank();
+    x.fillStyle = colorB; x.fillRect(0, 0, T, T);
+    const f = PATTERNS[pattern];
+    for (let Y = 0; Y < T; Y++) for (let X = 0; X < T; X++)
+      if (f(X, Y)) px(x, X, Y, colorA);
+    return c;
+  }
+
+  function brickTile(){  // running bond
+    const [c, x] = blank();
+    x.fillStyle = P.brickS; x.fillRect(0, 0, T, T);
+    x.fillStyle = P.brick;
+    x.fillRect(0, 0, 3, 3); x.fillRect(4, 0, 4, 3);
+    x.fillRect(0, 4, 1, 3); x.fillRect(2, 4, 4, 3); x.fillRect(7, 4, 1, 3);
+    return c;
+  }
+  function railTile(){   // road + two teal tram rails
+    const c = ditherTile(P.ground, P.void_, 'sparse25');
+    const x = c.getContext('2d');
+    x.fillStyle = P.metal;  x.fillRect(0, 1, T, 1); x.fillRect(0, 5, T, 1);
+    x.fillStyle = P.metalH; x.fillRect(2, 1, 2, 1); x.fillRect(5, 5, 2, 1);
+    return c;
+  }
+  function waterTile(frame){
+    const [c, x] = blank();
+    x.fillStyle = P.waterD; x.fillRect(0, 0, T, T);
+    x.fillStyle = P.waterH;
+    const o = frame ? 4 : 0;
+    x.fillRect((0 + o) % T, 2, 3, 1);
+    x.fillRect((5 + o) % T, 6, 3, 1);
+    return c;
+  }
+  function quayTile(){   // white concrete edge over rock
+    const c = ditherTile(P.rockL, P.rockS, 'dense75');
+    const x = c.getContext('2d');
+    x.fillStyle = P.white; x.fillRect(0, 0, T, 2);
+    x.fillStyle = P.void_; x.fillRect(0, 2, T, 1);
+    return c;
+  }
+  function bridgeTile(){
+    const c = ditherTile(P.rockL, P.rockS, 'checker50');
+    const x = c.getContext('2d');
+    x.fillStyle = P.white; x.fillRect(0, 0, T, 1); x.fillRect(0, T - 1, T, 1);
+    return c;
+  }
+  function tuftTile(v){  // grass with a bright foliage tuft
+    const c = ditherTile(P.grassL, P.grassS, 'checker50');
+    const x = c.getContext('2d');
+    x.fillStyle = P.tuft;
+    if (v === 0){ x.fillRect(2, 2, 2, 1); x.fillRect(3, 1, 1, 1); }
+    else        { x.fillRect(5, 5, 2, 1); x.fillRect(5, 4, 1, 1); }
+    return c;
+  }
+  function crossTile(){  // pedestrian crossing stripe on road
+    const c = ditherTile(P.ground, P.void_, 'sparse25');
+    const x = c.getContext('2d');
+    x.fillStyle = P.white; x.fillRect(1, 0, 2, T); x.fillRect(5, 0, 2, T);
+    return c;
+  }
+  function cobbleTile(){  // Basilique square setts
+    const c = ditherTile(P.rockL, P.rockS, 'checker50');
+    const x = c.getContext('2d');
+    x.fillStyle = P.void_;
+    x.fillRect(0, 3, T, 1); x.fillRect(0, 7, T, 1); x.fillRect(3, 0, 1, 4); x.fillRect(4, 4, 1, 4);
+    return c;
+  }
+  function platTile(){    // station platform — teal-edged concrete
+    const c = ditherTile(P.rockL, P.ground, 'dense75');
+    const x = c.getContext('2d');
+    x.fillStyle = P.metal; x.fillRect(0, 0, T, 1);
+    x.fillStyle = P.gold;  x.fillRect(0, 1, T, 1);   // yellow safety line
+    return c;
+  }
+  function underTile(){   // underpass — dark asphalt, faint centre line
+    const c = ditherTile(P.ground, P.void_, 'sparse25');
+    const x = c.getContext('2d');
+    x.fillStyle = 'rgba(4,2,4,0.55)'; x.fillRect(0, 0, T, T);
+    x.fillStyle = P.gold; if (Math.random() < 1) x.fillRect(3, 3, 2, 1);
+    return c;
+  }
+  function constrTile(){  // construction dirt
+    const c = ditherTile('#5a3a12', P.void_, 'checker50');
+    const x = c.getContext('2d');
+    x.fillStyle = P.rockS; x.fillRect(1, 5, 3, 1); x.fillRect(5, 2, 2, 1);
+    return c;
+  }
+  function concreteTile(){ // stadium concourse
+    const c = ditherTile(P.rockL, P.ground, 'sparse25');
+    const x = c.getContext('2d');
+    x.fillStyle = P.void_; x.fillRect(0, 0, 1, T); x.fillRect(0, 0, T, 1);
+    return c;
+  }
+  function wetTile(base){ // rain-slicked variant: add a blue sheen
+    const c = base.cloned || base;
+    return c;
+  }
+
+  function build(){
+    tiles['g']  = ditherTile(P.grassL, P.grassS, 'checker50');   // grass
+    tiles['G']  = tuftTile(0);                                    // grass + tuft
+    tiles['H']  = tuftTile(1);
+    tiles['p']  = ditherTile(P.rockL, P.ground, 'sparse25');      // pavement
+    tiles['r']  = ditherTile(P.ground, P.void_, 'sparse25');      // road asphalt
+    tiles['R']  = railTile();                                     // road + tram rails
+    tiles['x']  = crossTile();                                    // crossing
+    tiles['k']  = brickTile();                                    // brick plaza
+    tiles['w0'] = waterTile(0);                                   // canal, 2 frames
+    tiles['w1'] = waterTile(1);
+    tiles['q']  = quayTile();                                     // quay edge
+    tiles['B']  = bridgeTile();                                   // bridge deck
+    tiles['d']  = ditherTile(P.rockS, P.void_, 'checker50');      // dirt / ballast
+    tiles['c']  = cobbleTile();                                   // cobble (Basilique)
+    tiles['s']  = platTile();                                     // station platform
+    tiles['u']  = underTile();                                    // underpass asphalt
+    tiles['z']  = constrTile();                                   // construction dirt
+    tiles['a']  = concreteTile();                                 // stadium concourse
+    tiles['P']  = quayTile();                                     // (legacy platform → quay look)
+  }
+  return { build, tiles, ditherTile };
+})();
+
+const SOLID_TILES = new Set(['w']);   // water is the only solid *tile*; walls/props are entities
+
+/* =========================== SPRITE FACTORY =========================== */
+/* =========================== SPRITE FACTORY ===========================
+   Parametric 24×32 top-down 3/4-view character renderer.
+   Bakes every frame to an offscreen canvas at load.
+   Structure:  SPRITES[name][faceState?][facing][pose][frame] -> canvas
+   facings: down | up | right | left (left mirrored from right)
+   poses  : idle(2) walk(4) action(2)
+   ===================================================================== */
+function buildSpriteFactory(makeCanvas){
+  const S = {
+    outline:'#000000', skin:'#D89C28', skinH:'#F08068',
+    blue:'#4834E8', maroon:'#A02C18', salmon:'#F08068', teal:'#007890', white:'#FCFCFC',
+    tear:'#4C50E4',
+  };
+
+  /* ---- colour helpers (three-tone shading derived from a base) ---- */
+  function hexToRgb(h){ return [parseInt(h.slice(1,3),16),parseInt(h.slice(3,5),16),parseInt(h.slice(5,7),16)]; }
+  function rgbToHex(r){ return '#'+r.map(v=>Math.max(0,Math.min(255,Math.round(v))).toString(16).padStart(2,'0')).join(''); }
+  function shade(h,f){ const c=hexToRgb(h); return rgbToHex(c.map(v=>v*f)); }
+  function tint(h,f){ const c=hexToRgb(h); return rgbToHex(c.map(v=>v+(255-v)*f)); }
+
+  const W=24, H=32, CX=12;
+
+  /* ---- character configs ---- */
+  const CFG = {
+    vaishnavi:{
+      skin:S.skin, skinH:S.skinH, hair:'#000000', hairStreak:S.blue,
+      hairLen:20, hairVol:2, build:'slim',
+      outfit:S.blue, pants:'#141024', shoes:'#000000', acc:'none',
+    },
+    sameer:{
+      skin:S.skin, skinH:S.skinH, hair:'#000000', hairStreak:null,
+      hairLen:11, hairVol:0, build:'broad',
+      outfit:S.maroon, pants:'#241414', shoes:'#000000', acc:'none',
+    },
+    // NPC variants: same rig, colour swaps + a silhouette tweak
+    npc_catcaller:{ skin:'#C88820', skinH:S.skinH, hair:'#1a1a1a', hairLen:12, hairVol:0, build:'broad',
+      outfit:S.teal, pants:'#101418', shoes:'#000', acc:'cap' },
+    npc_follower:{ skin:'#D89C28', skinH:S.skinH, hair:'#000000', hairLen:12, hairVol:0, build:'broad',
+      outfit:'#3a3a44', pants:'#181820', shoes:'#000', acc:'hood' },
+    npc_crowder:{ skin:'#B87818', skinH:S.skinH, hair:'#241810', hairLen:12, hairVol:0, build:'broad',
+      outfit:'#5a4020', pants:'#201810', shoes:'#000', acc:'bag' },
+    npc_filmer:{ skin:'#D89C28', skinH:S.skinH, hair:'#101010', hairLen:11, hairVol:0, build:'slim',
+      outfit:'#204048', pants:'#101820', shoes:'#000', acc:'phone' },
+    npc_drunk:{ skin:'#D08850', skinH:S.skinH, hair:'#2a1a10', hairLen:12, hairVol:1, build:'broad',
+      outfit:'#603020', pants:'#302018', shoes:'#000', acc:'jacket' },
+    npc_teen:{ skin:'#C89028', skinH:S.skinH, hair:'#000000', hairLen:13, hairVol:1, build:'slim',
+      outfit:'#7a1830', pants:'#141018', shoes:'#000', acc:'none' },
+  };
+
+  /* ================= per-frame pixel renderer ================= */
+  function paint(g, cfg, facing, pose, f, faceState, opt){
+    opt=opt||{};
+    g.clearRect(0,0,W,H);
+    const R=(x,y,w,h,c)=>{ g.fillStyle=c; g.fillRect(x,y,w,h); };
+    const P=(x,y,c)=>{ g.fillStyle=c; g.fillRect(x,y,1,1); };
+
+    const outfit=cfg.outfit, outfitS=shade(outfit,0.6), outfitH=tint(outfit,0.35);
+    const skin=cfg.skin, skinS=shade(skin,0.72), skinH=cfg.skinH;
+    const hair=cfg.hair, hairH=tint(hair,0.22);
+    const slim=cfg.build==='slim';
+
+    /* animation phase --------------------------------------------------*/
+    let bob=0, legL=0, legR=0, armL=0, armR=0, reach=0, tremble=0;
+    if (pose==='walk'){
+      const ph=[0,1,2,3][f];
+      bob=[0,-1,0,-1][f];
+      // opposing leg stride
+      legL=[0,-2,0,2][f]; legR=[0,2,0,-2][f];
+      armL=[0,2,0,-2][f]; armR=[0,-2,0,2][f];
+    } else if (pose==='idle'){
+      bob=[0,-1][f];
+    } else if (pose==='action'){
+      reach=[3,6][f];              // punch / reach extension
+      bob=[0,-1][f];
+    }
+    if (faceState==='verge') tremble=(f%2)?1:0;
+
+    const oy=bob;                  // vertical body offset
+    const bw=slim?12:14;           // torso width
+    const bx=CX-Math.floor(bw/2);
+
+    /* feet shadow — only when explicitly requested (the game draws its own) */
+    if (opt.shadow){
+      g.fillStyle='rgba(4,2,4,0.5)';
+      g.beginPath(); g.ellipse(CX,30,7,2.5,0,0,Math.PI*2); g.fill();
+    }
+
+    /* ---------------- LEGS ---------------- */
+    const legTop=24+oy, legColor=cfg.pants, shoe=cfg.shoes;
+    // left leg
+    R(CX-4, legTop, 3, 6, S.outline);
+    R(CX-4, legTop, 3, 5-Math.max(0,legL), legColor);
+    R(CX-4, legTop+5-Math.max(0,legL), 3, 2, shoe);
+    // right leg
+    R(CX+1, legTop, 3, 6, S.outline);
+    R(CX+1, legTop, 3, 5-Math.max(0,legR), legColor);
+    R(CX+1, legTop+5-Math.max(0,legR), 3, 2, shoe);
+
+    /* ---------------- TORSO ---------------- */
+    R(bx-1, 12+oy, bw+2, 13, S.outline);          // outline
+    R(bx, 13+oy, bw, 11, outfit);                 // base
+    // shaded side depends on facing (light comes from left)
+    if (facing!=='left') R(bx, 13+oy, 4, 11, outfitS);
+    else R(bx+bw-4, 13+oy, 4, 11, outfitS);
+    // highlight trim
+    R(bx+bw-3, 14+oy, 1, 9, outfitH);
+    if (cfg===CFG.vaishnavi){                      // kurti hem detail
+      R(bx, 22+oy, bw, 1, outfitH);
+      R(bx+Math.floor(bw/2)-1, 14+oy, 2, 8, tint(outfit,0.15));
+    }
+
+    /* ---------------- ARMS ---------------- */
+    const armY=14+oy;
+    // left arm
+    R(bx-3, armY+Math.max(0,armL), 3, 8-Math.abs(armL), S.outline);
+    R(bx-3, armY+Math.max(0,armL), 3, 3, skin);
+    R(bx-3, armY+Math.max(0,armL)+3, 3, 5-Math.abs(armL), outfit);
+    // right arm — becomes the action arm on 'action'
+    if (pose==='action'){
+      const dir = facing==='left'?-1:1;
+      const ax = dir>0 ? bx+bw : bx-3;
+      R(ax + dir*reach - (dir<0?0:0), armY+2, 3+reach, 3, S.outline);
+      R(ax + dir*reach, armY+2, 3, 3, skin);       // fist
+      R(ax + (dir>0?0:reach), armY+3, reach||1, 1, outfit);
+    } else {
+      R(bx+bw, armY+Math.max(0,armR), 3, 8-Math.abs(armR), S.outline);
+      R(bx+bw, armY+Math.max(0,armR), 3, 3, skin);
+      R(bx+bw, armY+Math.max(0,armR)+3, 3, 5-Math.abs(armR), outfit);
+    }
+
+    /* ---------------- HAIR: long back curtain (behind head/torso) ------- */
+    const headY=0+oy;
+    const long = cfg.hairLen>13;
+    if (long){
+      const cLen=cfg.hairLen;
+      if (facing==='up'){
+        // full curtain down the back
+        R(CX-6, headY+8, 12, cLen-4, S.outline);
+        R(CX-5, headY+8, 10, cLen-5, hair);
+        R(CX-5, headY+8, 3, cLen-6, hairH);
+        if (cfg.hairStreak) R(CX+2, headY+9, 1, cLen-7, cfg.hairStreak);
+      } else {
+        // two curtains framing past the shoulders
+        R(CX-7, headY+6, 3, cLen-4, S.outline);
+        R(CX-6, headY+6, 2, cLen-5, hair);
+        R(CX+4, headY+6, 3, cLen-4, S.outline);
+        R(CX+5, headY+6, 2, cLen-5, hair);
+      }
+    }
+
+    /* ---------------- HEAD (skin) ---------------- */
+    // rounded head: skin oval sits inside the hair frame
+    const hy=headY+3, hh=10, hw2=10, hx2=CX-5;
+    R(hx2-1, hy, hw2+2, hh, S.outline);            // head outline
+    R(hx2, hy+1, hw2, hh-1, skin);                 // skin
+    // round the chin corners
+    P(hx2, hy+hh-1, S.outline); P(hx2+hw2-1, hy+hh-1, S.outline);
+    // lit / shadow cheeks (light from left)
+    if (facing==='left'){ R(hx2+hw2-3, hy+1, 3, hh-2, skinH); R(hx2, hy+1, 2, hh-2, skinS); }
+    else { R(hx2, hy+1, 3, hh-2, skinH); R(hx2+hw2-2, hy+2, 2, hh-3, skinS); }
+
+    /* ---------------- HAIR: cap framing the face ---------------- */
+    // rounded top dome (narrower at the very top so it's not a block)
+    R(hx2, headY, hw2, 3, hair);
+    R(hx2+1, headY-1, hw2-2, 1, hair);
+    R(hx2-1, headY+1, 1, 3, hair); R(hx2+hw2, headY+1, 1, 3, hair);
+    // volume lobes for big hair
+    if (cfg.hairVol>=1){ R(hx2-2, headY+1, 2, 5, hair); R(hx2+hw2, headY+1, 2, 5, hair); }
+    if (cfg.hairVol>=2){ R(hx2-2, headY, 2, 2, hair); R(hx2+hw2, headY, 2, 2, hair);
+      R(hx2-2, headY+6, 2, 3, hair); R(hx2+hw2, headY+6, 2, 3, hair); }
+    // side frames down to the jaw for long hair
+    if (long){ R(hx2-1, headY+3, 2, 8, hair); R(hx2+hw2-1, headY+3, 2, 8, hair); }
+    // fringe over the forehead
+    R(hx2, headY+2, hw2, 2, hair);
+    P(hx2+1, headY+4, hair); P(hx2+hw2-2, headY+4, hair);
+    // crown sheen + streak
+    R(hx2+2, headY+1, hw2-4, 1, hairH);
+    if (cfg.hairStreak){ R(hx2+hw2-3, headY+1, 2, 4, cfg.hairStreak); }
+
+    /* ---------------- FACE (down/left/right) ---------------- */
+    if (facing!=='up'){
+      const fxo = facing==='right'?1 : facing==='left'?-1 : 0;
+      const st=faceState||'calm';
+      const eyeY=hy+3;
+      let e1=hx2+2+fxo, e2=hx2+hw2-4+fxo;        // eye x positions
+
+      // brows — raised on uneasy, angled-in on worried/verge
+      if (st==='uneasy'){ R(e1, eyeY-2, 2, 1, S.outline); R(e2, eyeY-2, 2, 1, S.outline); }
+      if (st==='worried'||st==='verge'){
+        R(e1-0, eyeY-1, 2, 1, S.outline); R(e2, eyeY-1, 2, 1, S.outline);   // low angled brows
+        P(e1, eyeY-2, S.outline); P(e2+1, eyeY-2, S.outline);
+      }
+
+      // eyes (white + pupil); glance sideways when uneasy
+      const blink = (pose==='idle' && f===1 && (st==='calm'||st==='uneasy'));
+      if (blink){
+        R(e1, eyeY+1, 2, 1, shade(skin,0.5)); R(e2, eyeY+1, 2, 1, shade(skin,0.5));
+      } else {
+        R(e1, eyeY, 2, 2, S.white); R(e2, eyeY, 2, 2, S.white);
+        const gl = st==='uneasy' ? 1 : (facing==='right'?1:facing==='left'?0:0);
+        P(e1+gl, eyeY+1, S.outline); P(e2+gl, eyeY+1, S.outline);
+        if (st==='verge'){ P(e1, eyeY, S.outline); P(e2+1, eyeY, S.outline); } // wide
+      }
+
+      // nose hint
+      P(hx2+Math.floor(hw2/2)-1+fxo, eyeY+2, skinS);
+
+      // tears on the verge
+      if (st==='verge'){
+        R(e1, eyeY+2, 1, 2, S.tear); R(e2+1, eyeY+2, 1, 2, S.tear);
+        if (f%2){ P(e1, eyeY+4, S.tear); P(e2+1, eyeY+4, S.tear); }
+      }
+
+      // mouth
+      const my=hy+7, mc=shade(skin,0.42);
+      if (st==='calm'){ R(hx2+4+fxo, my, 3, 1, mc); }
+      else if (st==='uneasy'){ R(hx2+4+fxo, my, 2, 1, mc); }
+      else if (st==='worried'){ R(hx2+3+fxo, my, 5, 1, mc); }                 // tight flat
+      else { R(hx2+4+fxo, my, 3, 2, mc); P(hx2+3+fxo,my+1,mc); P(hx2+7+fxo,my+1,mc); } // open, downturned
+    } else {
+      // back of head — nape + a low bun/tie hint
+      R(hx2+3, hy+5, hw2-6, 3, hairH);
+      if (!long) R(hx2+2, hy+3, hw2-4, 5, hair);
+    }
+
+    /* ---------------- ACCESSORY silhouette tweaks ---------------- */
+    const hx=CX-5, hw=10;
+    if (cfg.acc==='cap'){ R(hx-1, headY-1, hw+2, 3, S.teal); R(hx+hw-1, headY+1, 4, 2, S.teal); R(hx,headY-1,hw,1,tint(S.teal,.4)); }
+    if (cfg.acc==='hood'){ R(hx-2, headY, hw+4, 6, shade(outfit,0.7)); R(hx-1,headY+1,hw+2,4,outfit); if(facing!=='up'){R(hx+2,headY+4,hw-4,7,skin);} }
+    if (cfg.acc==='bag'){ R(bx-4, 15+oy, 4, 8, shade(S.maroon,0.7)); R(bx-4,15+oy,4,1,S.outline); R(bx-1,14+oy,1,10,S.outline); }
+    if (cfg.acc==='phone'){ const dir=facing==='left'?-1:1; const px2=dir>0?bx+bw+2:bx-4; R(px2,armY-2,3,5,S.outline); R(px2,armY-1,3,3,S.teal); R(px2,armY-1,3,1,S.white); }
+    if (cfg.acc==='jacket'){ R(bx-1,12+oy,bw+2,4,shade(outfit,0.55)); R(bx-2,15+oy,2,7,shade(outfit,0.5)); R(bx+bw,15+oy,2,7,shade(outfit,0.5)); }
+
+    if (tremble) g.setTransform(1,0,0,1,tremble,0);   // (viewer only; in-game we jitter separately)
+    g.setTransform(1,0,0,1,0,0);
+  }
+
+  /* ================= bake all frames ================= */
+  function bakeFrame(cfg, facing, pose, f, faceState){
+    // left is mirrored from right at bake time
+    const mirror = facing==='left';
+    const drawFacing = mirror ? 'right' : facing;
+    const c=makeCanvas(W,H); const g=c.getContext('2d'); g.imageSmoothingEnabled=false;
+    if (mirror){
+      const tmp=makeCanvas(W,H); const tg=tmp.getContext('2d'); tg.imageSmoothingEnabled=false;
+      paint(tg,cfg,'right',pose,f,faceState);
+      g.save(); g.translate(W,0); g.scale(-1,1); g.drawImage(tmp,0,0); g.restore();
+    } else {
+      paint(g,cfg,drawFacing,pose,f,faceState);
+    }
+    return c;
+  }
+  function bakeSet(cfg, faceState){
+    const set={};
+    for (const facing of ['down','up','right','left']){
+      set[facing]={ idle:[], walk:[], action:[] };
+      for (let f=0; f<2; f++) set[facing].idle.push(bakeFrame(cfg,facing,'idle',f,faceState));
+      for (let f=0; f<4; f++) set[facing].walk.push(bakeFrame(cfg,facing,'walk',f,faceState));
+      for (let f=0; f<2; f++) set[facing].action.push(bakeFrame(cfg,facing,'action',f,faceState));
+    }
+    return set;
+  }
+
+  const SPRITES={};
+  // Vaishnavi: one set per facial state
+  SPRITES.vaishnavi={};
+  for (const st of ['calm','uneasy','worried','verge']) SPRITES.vaishnavi[st]=bakeSet(CFG.vaishnavi,st);
+  // Sameer + NPCs: single set
+  SPRITES.sameer=bakeSet(CFG.sameer,'calm');
+  for (const name of ['npc_catcaller','npc_follower','npc_crowder','npc_filmer','npc_drunk','npc_teen'])
+    SPRITES[name]=bakeSet(CFG[name],'calm');
+
+  return { SPRITES, CFG, W, H,
+    faceStateFor(meter){ return meter>=42?'verge':meter>=30?'worried':meter>=15?'uneasy':'calm'; } };
+}
+
+/* instantiate at load using real DOM canvases */
+const _SF = buildSpriteFactory((w,h)=>{ const c=document.createElement('canvas'); c.width=w; c.height=h; return c; });
+const SPRITES = _SF.SPRITES;
+const faceStateFor = _SF.faceStateFor;
+
+/* ===================== CHUNK TEMPLATES (recipes) ===================== */
+/* Chunks are 32×32 char grids + entity lists, generated from seeded
+   hand-authored recipes so the world streams endlessly on a 2D grid. */
+function srand(a, b, salt){
+  const x = Math.sin(a * 127.1 + b * 311.7 + salt * 74.7 + CONFIG.SEED) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+/* =====================================================================
+   TWELVE CHUNK TEMPLATES
+   Each builder fills a 32×32 tile grid and pushes:
+     ents      — static props (Y-sorted, some solid)      {kind,x,y,...}
+     safe      — safe-zone rects with a teal glow          {x,y,w,h}
+     spawns    — dynamic-entity seeds (tram/car/barge/cat/pigeons/crowd)
+   A SHOWCASE strip forces cx=0..11 (cy=0) to be one of each, so walking
+   east from spawn tours every template. Elsewhere: procedural mix, with
+   the canal forced on a periodic column and the avenue carried everywhere.
+   ===================================================================== */
+
+const TEMPLATES = ['rer_station','tram_platform','residential_street','avenue',
+  'market_square','park','canal_bridge','canal_quay','construction_site',
+  'underpass','basilique_square','stadium_concourse'];
+const SHOWCASE = TEMPLATES.slice();   // cx 0..11 at cy=0
+
+const AV = CONFIG.ROAD_ROWS;          // [13,14,15,16,17]
+const AV0 = AV[0], AV4 = AV[AV.length-1], RAIL = CONFIG.RAIL_ROW;
+
+function chooseTemplate(cx, cy){
+  const isCanal = ((cx % CONFIG.CANAL_PERIOD)+CONFIG.CANAL_PERIOD)%CONFIG.CANAL_PERIOD === 3;
+  if (isCanal) return srand(cx,cy,2) < 0.4 ? 'canal_bridge' : 'canal_quay';
+  if (cy === 0 && cx >= 0 && cx < SHOWCASE.length) return SHOWCASE[cx];
+  const r = srand(cx, cy, 1);
+  if (cy === 0){                       // main corridor: open, lively
+    if (r < 0.34) return 'avenue';
+    if (r < 0.52) return 'residential_street';
+    if (r < 0.66) return 'market_square';
+    if (r < 0.80) return 'park';
+    if (r < 0.90) return 'tram_platform';
+    return 'basilique_square';
+  }
+  // side blocks: denser, quieter
+  if (r < 0.40) return 'residential_street';
+  if (r < 0.58) return 'park';
+  if (r < 0.70) return 'construction_site';
+  if (r < 0.80) return 'underpass';
+  if (r < 0.90) return 'market_square';
+  return 'avenue';
+}
+
+function makeChunk(cx, cy){
+  const N = CONFIG.CHUNK_T;
+  const t = []; for (let y=0;y<N;y++) t.push(new Array(N).fill('g'));
+  const ents = [], safe = [], spawns = [];
+  const R = s => srand(cx, cy, s);
+  const S = N * CONFIG.TILE;
+  const template = chooseTemplate(cx, cy);
+
+  /* ---- shared helpers (local tile coords) ---- */
+  const fillRow = (y, ch, x0=0, x1=N) => { for (let x=x0;x<x1;x++) t[y][x]=ch; };
+  const fillCol = (x, ch, y0=0, y1=N) => { for (let y=y0;y<y1;y++) t[y][x]=ch; };
+  const box = (x0,y0,x1,y1,ch)=>{ for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++) t[y][x]=ch; };
+  const E = (kind,x,y,extra)=> ents.push(Object.assign({kind,x:x*8,y:y*8},extra||{}));
+
+  // base ground for most templates
+  const ground = (template==='park')?'g'
+    : (template==='basilique_square')?'c'
+    : (template==='stadium_concourse')?'a'
+    : (template==='construction_site')?'z'
+    : (template==='market_square')?'k' : 'p';
+  box(0,0,N,N,ground);
+
+  // the avenue + tram rails run through every template (except stadium interior)
+  const carriesAvenue = template!=='stadium_concourse';
+  if (carriesAvenue){
+    for (const ry of AV) fillRow(ry, 'r');
+    fillRow(RAIL, 'R');
+    fillRow(AV0-1,'p'); fillRow(AV4+1,'p');
+    if (R(9)<0.5){ const cxx=6+Math.floor(R(10)*20); for(const ry of AV) if(ry!==RAIL) t[ry][cxx]='x'; }
+  }
+
+  /* buildings on the two bands north/south of the avenue */
+  function facadeRow(y0, y1, opt){
+    opt = opt||{};
+    let x = 1 + Math.floor(R(y0)*3);
+    while (x < N-7){
+      const bw = 6 + Math.floor(R(x+y0)*5), bh = (y1-y0)-1;
+      if (R(x*7+y0) < (opt.gap??0.82)){
+        E('building', x, y0, {w:bw*8, h:bh*8, win:Math.floor(R(x*11)*3),
+          shutter: opt.shutter && R(x*5)<0.4});
+        // a shop safe zone under a lit doorway sometimes
+        if (opt.shops && R(x*13)<0.4){
+          const dx = x + Math.floor(bw/2);
+          safe.push({x:(dx-1)*8, y:(y0+bh)*8-2, w:24, h:14, kind:'shop'});
+          E('awning', dx-1, y0+bh-1, {w:24, c: R(x)<0.5?'#A02C18':'#007890'});
+        }
+      }
+      x += bw + 1 + Math.floor(R(x*13)*2);
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  switch (template){
+
+  case 'rer_station': {
+    // Pierrefitte–Stains: platforms + ballast tracks north of the avenue
+    box(2, 2, N-2, 9, 's');                 // platform slab
+    fillRow(5, 'd', 2, N-2);                // track ballast (visual)
+    fillRow(6, 'd', 2, N-2);
+    for (let x=3;x<N-2;x+=3) E('railtie', x, 5);
+    E('stationhall', 4, 8, {w:96, h:34});   // hall building at platform south edge
+    E('sign_rer', 14, 9, {txt:'PIERREFITTE'});
+    E('bench', 6, 4); E('bench', 22, 4);
+    for (let x=5;x<N-4;x+=8) E('lamp', x, 3);
+    safe.push({x:6*8,y:3*8,w:40,h:20,kind:'shelter'});   // covered platform = safe
+    facadeRow(21, 30, {shops:true});
+    spawns.push({kind:'cat', x:10*8, y:26*8});
+    spawns.push({kind:'crowd', x:16*8, y:24*8, r:40, n:4});
+    break; }
+
+  case 'tram_platform': {
+    // T1 stop set into the avenue: a boarding island + shelter
+    box(11, AV0-3, 21, AV0-1, 's');
+    E('shelter', 12, AV0-4, {w:56});
+    E('sign_tram', 22, AV0-3, {line:'T1'});
+    safe.push({x:12*8,y:(AV0-4)*8,w:56,h:22,kind:'shelter'});
+    facadeRow(1, 9, {shops:true});
+    facadeRow(21, 30, {});
+    for (let x=4;x<N-4;x+=9) E('lamp', x, AV0-2);
+    E('bollard',10,AV0-2);E('bollard',21,AV0-2);
+    spawns.push({kind:'cat', x:24*8, y:5*8});
+    break; }
+
+  case 'residential_street': {
+    facadeRow(1, 9, {shutter:true, shops:true});
+    facadeRow(21, 30, {shutter:true});
+    // parked cars, bins, benches, washing lines between balconies
+    for (let x=3;x<N-4;x+=7){ if(R(x)<0.6) E('parkedcar', x, AV0-2, {c:['#3a4a6a','#6a3a3a','#4a5a4a','#555'][Math.floor(R(x*3)*4)]}); }
+    E('dumpster', 5, AV4+2); E('bin', 12, AV0-2, {lime:true}); E('bin', 25, AV4+2, {lime:true});
+    E('bench', 18, AV4+2);
+    E('washing', 8, 3, {w:40}); E('washing', 20, 24, {w:36});
+    for (let x=6;x<N-4;x+=10) E('lamp', x, AV0-2);
+    spawns.push({kind:'cat', x:20*8, y:26*8});
+    if (R(3)<0.6) spawns.push({kind:'car'});
+    spawns.push({kind:'pigeons', x:14*8, y:20*8, n:5});
+    break; }
+
+  case 'avenue': {
+    // wide, lively, well-lit main drag
+    facadeRow(1, 8, {shops:true});
+    facadeRow(22, 30, {shops:true});
+    for (let x=3;x<N-3;x+=4) E('lamp', x, AV0-2);
+    E('kiosk', 6, AV0-3); E('phonebooth', 26, AV0-3, {});
+    E('busshelter', 14, AV4+2, {w:40}); safe.push({x:14*8,y:(AV4+2)*8,w:40,h:16,kind:'shelter'});
+    for (let x=2;x<N-2;x+=6) E('bollard', x, AV0-2);
+    E('planter', 10, AV4+2, {lime:false}); E('planter', 20, AV4+2);
+    spawns.push({kind:'car'}); spawns.push({kind:'car'});
+    spawns.push({kind:'corn', x:8*8, y:(AV4+2)*8});   // man selling corn (ambient)
+    break; }
+
+  case 'market_square': {
+    // covered halls + stalls; peak crowding; inner aisle is a safe zone
+    E('markethall', 3, 2, {w:N*8-48, h:60});
+    // stall rows with awnings (cover) — all lime crates around them
+    for (let sy=6; sy<=10; sy+=4){
+      for (let sx=5; sx<N-6; sx+=6){
+        E('stall', sx, sy, {c: R(sx+sy)<0.5?'#A02C18':'#007890'});
+        if (R(sx*sy)<0.6) E('crate', sx+2, sy+2, {lime:true});
+      }
+    }
+    safe.push({x:6*8,y:12*8,w:(N-12)*8,h:10,kind:'aisle'});   // inner aisle
+    facadeRow(22, 30, {shops:true});
+    for (let x=5;x<N-4;x+=8) E('lamp', x, AV0-2);
+    spawns.push({kind:'crowd', x:16*8, y:9*8, r:60, n:6});
+    spawns.push({kind:'crowd', x:10*8, y:24*8, r:40, n:4});
+    spawns.push({kind:'cat', x:4*8, y:20*8});
+    break; }
+
+  case 'park': {
+    // trees, benches, a fountain, kids playing football
+    for (let y=0;y<N;y++) for (let x=0;x<N;x++)
+      if (t[y][x]==='g' && R(y*31+x)<0.05) t[y][x] = R(y*7+x)<0.5?'G':'H';
+    const trees = 12 + Math.floor(R(1)*6);
+    for (let i=0;i<trees;i++){
+      const tx=2+Math.floor(R(40+i)*28), ty=R(50+i)<0.5?2+Math.floor(R(60+i)*8):20+Math.floor(R(60+i)*9);
+      E('tree', tx, ty);
+    }
+    E('fountain', 14, 20, {}); 
+    E('bench', 8, 22); E('bench', 20, 22); E('bench', 24, 4);
+    E('mural', 2, 21, {w:24});               // mural of the Basilique
+    for (let x=6;x<N-4;x+=11) E('lamp', x, AV0-2);
+    spawns.push({kind:'football', x:12*8, y:24*8});
+    spawns.push({kind:'kids', x:16*8, y:25*8, n:3});
+    spawns.push({kind:'pigeons', x:15*8, y:18*8, n:6});
+    spawns.push({kind:'cat', x:22*8, y:23*8});
+    break; }
+
+  case 'canal_quay':
+  case 'canal_bridge': {
+    // Canal Saint-Denis: vertical water, quays, lock gate; bridge on the avenue
+    for (let y=0;y<N;y++){ for (let wx=11;wx<=20;wx++) t[y][wx]='w'; t[y][10]='q'; t[y][21]='q'; }
+    for (const ry of AV) for (let wx=10;wx<=21;wx++) t[ry][wx]='B';
+    // lock gate detail
+    E('lockgate', 10, 4, {}); E('lockgate', 21, 24, {});
+    facadeRow(1, 8, {});
+    facadeRow(23, 30, {});
+    for (let x=3;x<10;x+=4) E('lamp', x, AV0-2);
+    for (let x=22;x<N-3;x+=4) E('lamp', x, AV0-2);
+    E('bollard',9,8);E('bollard',22,8);E('bollard',9,20);E('bollard',22,20);
+    spawns.push({kind:'barge', x:12*8, y:4*8});
+    if (template==='canal_quay') spawns.push({kind:'barge', x:15*8, y:20*8});
+    spawns.push({kind:'cat', x:6*8, y:12*8});
+    break; }
+
+  case 'construction_site': {
+    // fenced dirt lot, scaffolding, barriers, a crane base
+    box(3,2,N-3,10,'z'); box(3,20,N-3,30,'z');
+    E('scaffold', 5, 2, {w:80,h:56});
+    E('crane', 22, 3, {});
+    for (let x=3;x<N-3;x+=4) E('barrier', x, AV0-2, {});
+    for (let x=4;x<N-4;x+=6) E('barrier', x, AV4+2, {});
+    E('dumpster', 8, 22); E('dumpster', 20, 22);
+    E('cone', 12, AV0-2, {lime:true}); E('cone', 18, AV4+2, {lime:true});
+    for (let x=6;x<N-4;x+=10) E('lamp', x, AV0-2);
+    spawns.push({kind:'pigeons', x:10*8, y:24*8, n:4});
+    break; }
+
+  case 'underpass': {
+    // A1 underpass — dark, columns, graffiti walls, echoey
+    box(0,AV0-4,N,AV4+5,'u');
+    for (let x=4;x<N-2;x+=6){ E('column', x, AV0-4, {}); E('column', x, AV4+2, {}); }
+    E('graffiti', 2, AV0-5, {w:N*8-32}); E('graffiti', 2, AV4+5, {w:N*8-32});
+    facadeRow(1, 8, {}); facadeRow(24, 30, {});
+    E('lamp', 8, AV0-3); E('lamp', 24, AV0-3);   // few, dim
+    spawns.push({kind:'car'});
+    spawns.push({kind:'cat', x:16*8, y:AV0*8});
+    break; }
+
+  case 'basilique_square': {
+    // Basilique de Saint-Denis: gothic footprint, cloister garden, porch (safe)
+    E('basilique', 8, 1, {w:128, h:72});
+    // cloister garden
+    box(3,22,12,30,'g'); for(let i=0;i<6;i++) E('tree', 4+Math.floor(R(i)*7), 23+Math.floor(R(i*2)*6));
+    E('fountain', 24, 24, {});
+    safe.push({x:14*8,y:9*8,w:48,h:12,kind:'porch'});   // the porch
+    E('bench', 20, 22); E('bench', 26, 22);
+    for (let x=6;x<N-4;x+=8) E('lamp', x, AV0-2);
+    E('busker', 22, 20, {});                 // buskers on the square
+    spawns.push({kind:'pigeons', x:16*8, y:12*8, n:8});
+    spawns.push({kind:'cat', x:5*8, y:26*8});
+    break; }
+
+  case 'stadium_concourse': {
+    // Stade de France concourse: the elliptical roof ring, entry gates
+    box(0,0,N,N,'a');
+    E('stadium', 1, 2, {w:N*8-16, h:150});
+    for (let x=4;x<N-3;x+=6) E('gate', x, 20, {});
+    for (let x=3;x<N-3;x+=8) E('lamp', x, 22);
+    E('sign_stade', 12, 3, {});
+    spawns.push({kind:'crowd', x:16*8, y:26*8, r:60, n:6});
+    break; }
+  }
+
+  // diegetic wayfinding: a direction panel at each corridor intersection,
+  // pointing the way to the chapter goal (real RATP/SNCF visual language)
+  if (cy === 0 && carriesAvenue && template !== 'stadium_concourse'){
+    const gx = (typeof Level !== 'undefined') ? Level.goal.x : 12*256;
+    const toward = gx >= cx*32*8 ? 'right' : 'left';
+    E('sign_dir', toward==='right' ? 24 : 4, AV0-3, { dir:toward, txt:'GARE ST-DENIS' });
+  }
+
+  // spawn-chunk breathing room
+  if (cx===0 && cy===0){
+    for (let i=ents.length-1;i>=0;i--){ const e=ents[i];
+      if (e.kind==='building' && e.x<150 && e.x+(e.w||0)>50 && e.y<90) ents.splice(i,1); }
+  }
+  // Chapter-1 threats / pickups / allies (Phase 5)
+  if (typeof chapter1Spawns === 'function') chapter1Spawns(cx, cy, template, R, spawns);
+  return { tiles:t, ents, safe, spawns, template };
+}
+
+
+/* ========================= WORLD STREAMING ========================= */
+const World = {
+  chunks: new Map(),   // "cx,cy" -> chunk
+  key: (cx, cy) => cx + ',' + cy,
+  get(cx, cy){
+    const k = this.key(cx, cy);
+    if (!this.chunks.has(k)){
+      const ch = makeChunk(cx, cy);
+      this.chunks.set(k, ch);
+      if (typeof Dyn !== 'undefined') Dyn.spawnFromChunk(cx, cy, ch);
+    }
+    return this.chunks.get(k);
+  },
+  stream(camX, camY){
+    const S = CONFIG.CHUNK_T * CONFIG.TILE;
+    const c0x = Math.floor(camX / S) - CONFIG.STREAM_R,
+          c1x = Math.floor((camX + CONFIG.VW) / S) + CONFIG.STREAM_R,
+          c0y = Math.floor(camY / S) - CONFIG.STREAM_R,
+          c1y = Math.floor((camY + CONFIG.VH) / S) + CONFIG.STREAM_R;
+    for (let cy = c0y; cy <= c1y; cy++)
+      for (let cx = c0x; cx <= c1x; cx++) this.get(cx, cy);
+    for (const k of this.chunks.keys()){
+      const [cx, cy] = k.split(',').map(Number);
+      if (cx < c0x - 1 || cx > c1x + 1 || cy < c0y - 1 || cy > c1y + 1){
+        this.chunks.delete(k);
+        if (typeof Dyn !== 'undefined') Dyn.cullChunk(cx, cy);
+      }
+    }
+  },
+  tileAt(tx, ty){
+    const N = CONFIG.CHUNK_T;
+    const cx = Math.floor(tx / N), cy = Math.floor(ty / N);
+    const ch = this.get(cx, cy);
+    const lx = ((tx % N) + N) % N, ly = ((ty % N) + N) % N;
+    return ch.tiles[ly][lx];
+  },
+  solidTileAt(tx, ty){ return SOLID_TILES.has(this.tileAt(tx, ty)); },
+  /* Is a single tile walkable? Water blocks; any solid entity rect covering
+     the tile centre blocks. Cached per tile so pathfinding stays cheap. */
+  _walkCache: new Map(),
+  walkableTile(tx, ty){
+    const k = tx + ',' + ty;
+    const c = this._walkCache.get(k);
+    if (c !== undefined) return c;
+    let ok = !this.solidTileAt(tx, ty);
+    if (ok){
+      const T = CONFIG.TILE, wx = tx * T + T / 2, wy = ty * T + T / 2;
+      for (const r of this.solidRectsNear(tx * T, ty * T, T, T))
+        if (!r.walk && wx >= r.x && wx < r.x + r.w && wy >= r.y && wy < r.y + r.h){ ok = false; break; }
+    }
+    if (this._walkCache.size > 20000) this._walkCache.clear();
+    this._walkCache.set(k, ok);
+    return ok;
+  },
+  /* solid entity rects near a world-space rect (buildings, trees) */
+  solidRectsNear(rx, ry, rw, rh){
+    const out = [];
+    const S = CONFIG.CHUNK_T * CONFIG.TILE;
+    const c0x = Math.floor((rx - 24) / S), c1x = Math.floor((rx + rw + 24) / S);
+    const c0y = Math.floor((ry - 24) / S), c1y = Math.floor((ry + rh + 24) / S);
+    for (let cy = c0y; cy <= c1y; cy++) for (let cx = c0x; cx <= c1x; cx++){
+      const bx = cx * S, by = cy * S;
+      for (const e of this.get(cx, cy).ents){
+        const foot = PROP_FOOT(e);
+        if (foot) out.push({ x: bx + e.x + foot.dx, y: by + e.y + foot.dy, w: foot.w, h: foot.h, walk: foot.walk });
+      }
+    }
+    return out;
+  },
+  /* safe-zone rects (teal-glow) near a world rect */
+  safeZonesNear(rx, ry, rw, rh){
+    const out = [];
+    const S = CONFIG.CHUNK_T * CONFIG.TILE;
+    const c0x = Math.floor((rx - 8) / S), c1x = Math.floor((rx + rw + 8) / S);
+    const c0y = Math.floor((ry - 8) / S), c1y = Math.floor((ry + rh + 8) / S);
+    for (let cy = c0y; cy <= c1y; cy++) for (let cx = c0x; cx <= c1x; cx++){
+      const bx = cx * S, by = cy * S;
+      for (const z of this.get(cx, cy).safe) out.push({ x: bx + z.x, y: by + z.y, w: z.w, h: z.h, kind: z.kind });
+    }
+    return out;
+  },
+  pointInSafe(px, py){
+    for (const z of this.safeZonesNear(px - 1, py - 1, 2, 2))
+      if (px >= z.x && px < z.x + z.w && py >= z.y && py < z.y + z.h) return z;
+    return null;
+  },
+};
+
+/* collision footprints for static props — returns {dx,dy,w,h,walk} or null */
+function PROP_FOOT(e){
+  switch (e.kind){
+    case 'building':     return { dx:0, dy:0, w:e.w, h:e.h };
+    case 'stationhall':  return { dx:0, dy:0, w:e.w, h:e.h };
+    case 'markethall':   return { dx:0, dy:2, w:e.w, h:e.h-8 };
+    case 'basilique':    return { dx:6, dy:6, w:e.w-12, h:e.h-10 };
+    case 'stadium':      return { dx:4, dy:4, w:e.w-8, h:e.h-20 };
+    case 'scaffold':     return { dx:0, dy:0, w:e.w, h:e.h };
+    case 'crane':        return { dx:0, dy:0, w:14, h:14 };
+    case 'tree':         return { dx:3, dy:10, w:10, h:6 };     // trunk only
+    case 'lockgate':     return { dx:0, dy:0, w:14, h:10 };
+    case 'fountain':     return { dx:0, dy:2, w:28, h:20 };
+    case 'kiosk':        return { dx:0, dy:0, w:16, h:16 };
+    case 'phonebooth':   return { dx:0, dy:0, w:10, h:16 };
+    case 'busshelter':   return { dx:0, dy:8, w:e.w, h:4 };      // roof posts only
+    case 'shelter':      return { dx:0, dy:10, w:e.w, h:4 };
+    case 'stall':        return { dx:0, dy:6, w:18, h:8 };
+    case 'parkedcar':    return { dx:0, dy:2, w:26, h:12 };
+    case 'dumpster':     return { dx:0, dy:0, w:18, h:14 };
+    case 'bin':          return { dx:2, dy:2, w:10, h:12 };
+    case 'planter':      return { dx:0, dy:2, w:16, h:12 };
+    case 'bollard':      return { dx:2, dy:6, w:4, h:6 };
+    case 'barrier':      return { dx:0, dy:4, w:18, h:6 };
+    case 'cone':         return { dx:3, dy:6, w:4, h:6 };
+    case 'bench':        return { dx:0, dy:6, w:26, h:6 };
+    case 'column':       return { dx:0, dy:0, w:12, h:14 };
+    case 'gate':         return { dx:0, dy:0, w:12, h:16 };
+    case 'lamp':         return null;   // decorative
+    default:             return null;
+  }
+}
+
+
+/* ===================== DYNAMIC / MOVING ELEMENTS ===================== */
+/* Trams, traffic, barges, pigeon flocks, cats, market crowds, ambient life.
+   Live in one global list keyed by home chunk; spawned as chunks stream in,
+   culled when their home chunk unloads. Updated every fixed step. */
+/* threat kind → which baked NPC sprite rig to use */
+const THREAT_SPRITE = {
+  catcaller:'npc_catcaller', follower:'npc_follower', crowder:'npc_crowder',
+  grabber:'npc_drunk', filmer:'npc_filmer', teen:'npc_teen', stalker:'npc_follower',
+  hawker:'npc_crowder', scooter:'npc_teen', courier:'npc_teen', drunk:'npc_drunk',
+  commuter:'npc_crowder', dogwalker:'npc_follower', whistler:'npc_catcaller',
+};
+
+const Dyn = {
+  list: [],
+  spawnFromChunk(cx, cy, ch){
+    const S = CONFIG.CHUNK_T * CONFIG.TILE, bx = cx * S, by = cy * S;
+    const home = cx + ',' + cy;
+    for (const sp of ch.spawns){
+      const wx = bx + (sp.x || 0), wy = by + (sp.y || 0);
+      if (sp.kind === 'tram') this.add({ type:'tram', home, x:bx-40, y:(CONFIG.RAIL_ROW)*8+by-8,
+        w:44, h:18, vx: 60, bell:0, schedule: 25, timer: srand(cx,cy,5)*25, active:false });
+      else if (sp.kind === 'car') this.add({ type:'car', home, x:bx-30, y:(CONFIG.ROAD_ROWS[1])*8+by,
+        w:22, h:11, vx: 70+srand(cx,cy,6)*30, c:['#3a4a6a','#6a3a3a','#4a5a4a','#556'][Math.floor(srand(cx,cy,7)*4)], stop:0 });
+      else if (sp.kind === 'barge') this.add({ type:'barge', home, x:wx, y:wy, w:48, h:20, vy: 8, walk:true });
+      else if (sp.kind === 'cat') this.add({ type:'cat', home, x:wx, y:wy, w:8, h:6,
+        vx:0, vy:0, t:srand(wx,wy,1)*6, dir:1, petCd:0, c: srand(wx,wy,2)<0.5?'#3a2a1a':'#555' });
+      else if (sp.kind === 'pigeons') this.spawnPigeons(home, wx, wy, sp.n||5);
+      else if (sp.kind === 'crowd') this.spawnCrowd(home, wx, wy, sp.r||40, sp.n||4);
+      else if (sp.kind === 'kids') this.spawnKids(home, wx, wy, sp.n||3);
+      else if (sp.kind === 'football') this.add({ type:'football', home, x:wx, y:wy, w:6, h:6, vx:0, vy:0, lime:true });
+      else if (sp.kind === 'corn') this.add({ type:'corn', home, x:wx, y:wy, w:12, h:16, steam:0 });
+      // --- Phase 5: chapter-1 spawns ---
+      else if (sp.kind === 'threat'){
+        this.add({ type:'threat', threat:true, home, x:wx, y:wy, w:12, h:10, kind:sp.tkind,
+          state: (sp.tkind==='grabber')?'idle':'idle', recover:0, scatter:0, sayT:0, walkT:Math.random()*4,
+          face:'down', touchCd:0, talkCd:Math.random()*2, vx:sp.vx||0, flank:sp.flank||0,
+          sprite: THREAT_SPRITE[sp.tkind] || 'npc_follower' });
+      }
+      else if (sp.kind === 'metrosurge'){
+        this.add({ type:'surge', home, x:wx, y:wy, timer: srand(cx,cy,15)*30, entrance:{x:wx,y:wy} });
+      }
+      else if (sp.kind === 'pickup'){
+        this.add({ type:'pickup', home, x:wx, y:wy, w:8, h:8, power:sp.power, bob:Math.random()*6 });
+      }
+      else if (sp.kind === 'throwable'){
+        this.add({ type:'throwable', home, x:wx, y:wy, w:8, h:8, kind:sp.tkind });
+      }
+      else if (sp.kind === 'aunties'){
+        this.add({ type:'aunties', home, x:wx, y:wy, w:20, h:12, ang:0, cx:wx, cy:wy, walkT:0 });
+      }
+    }
+  },
+  spawnPigeons(home, x, y, n){
+    for (let i=0;i<n;i++) this.add({ type:'pigeon', home, x:x+(Math.random()*24-12), y:y+(Math.random()*16-8),
+      w:5, h:4, vx:0, vy:0, flee:0, bob:Math.random()*6 });
+  },
+  spawnCrowd(home, x, y, r, n){
+    for (let i=0;i<n;i++){ const a=i/n*Math.PI*2;
+      this.add({ type:'ped', home, x:x+Math.cos(a)*r, y:y+Math.sin(a)*r, w:12, h:10,
+        cx:x, cy:y, r, ang:a, spd:0.4+Math.random()*0.3,
+        talkCd: Math.random()*3, say:null, sayT:0,
+        sprite:['npc_crowder','npc_teen','npc_follower'][Math.floor(Math.random()*3)], face:'down', walkT:Math.random()*4 }); }
+  },
+  spawnKids(home, x, y, n){
+    for (let i=0;i<n;i++) this.add({ type:'kid', home, x:x+i*14-14, y:y, w:10, h:9,
+      cx:x, cy:y, ang:Math.random()*6, sprite:'npc_teen', face:'down', walkT:Math.random()*4 });
+  },
+  add(e){ this.list.push(e); },
+  cullChunk(cx, cy){ const home = cx+','+cy; this.list = this.list.filter(e => e.home !== home); },
+
+  /* passing street comments (talk = +1 to the meter). Annoying, not crude. */
+  COMMENTS: [
+    'hey beautiful', 'excuse me miss!', 'come over here', 'give us a smile?',
+    'you\u2019re gorgeous', 'psst\u2026 wait!', 'hey, where you going?', 'come here',
+    'you\u2019re lovely', 'miss! miss!', 'got a minute?', 'you okay gorgeous?',
+    'wait two seconds', 'hey\u2026 stay a bit', 'hello there', 'too pretty to leave',
+  ],
+  emitComment(e){
+    e.say = this.COMMENTS[(Math.random()*this.COMMENTS.length)|0];
+    e.sayT = 2.2;
+    // face the player while talking
+    e.face = Math.abs(player.x-e.x) > Math.abs(player.y-e.y) ? (player.x>e.x?'right':'left') : (player.y>e.y?'down':'up');
+    // talk damage +1 to the crying meter
+    player.meter = Math.min(50, player.meter + 1);
+    plusText(e.x, e.y - 14, '+1', PALETTE.bg.gold);
+    if (typeof Audio!=='undefined' && Audio.blip) Audio.blip(520, 0.05);
+  },
+
+  update(dt){
+    const P = player, S = CONFIG.CHUNK_T * CONFIG.TILE;
+    for (const e of this.list){
+      switch (e.type){
+        case 'tram': {
+          e.timer -= dt;
+          if (!e.active && e.timer <= 0){ e.active = true; e.x = homeLeft(e) - 60; e.bell = 1.2; }
+          if (e.active){
+            e.x += e.vx * dt;
+            if (e.bell > 0) e.bell -= dt;
+            if (e.x > homeLeft(e) + S + 80){ e.active = false; e.timer = e.schedule; }
+          }
+          break; }
+        case 'car': {
+          // stop at a crossing tile ahead or behind a stopped car (simplified)
+          const aheadTx = Math.floor((e.x + e.w + 6) / 8), ty = Math.floor((e.y + e.h/2) / 8);
+          const onCrossingAhead = World.tileAt(aheadTx, ty) === 'x';
+          if (onCrossingAhead && Math.sin(perf.t*1.3) > 0.2) { /* wait */ }
+          else e.x += e.vx * dt;
+          if (e.x > homeLeft(e) + S + 60) e.x = homeLeft(e) - 40;
+          break; }
+        case 'barge': {
+          e.y += e.vy * dt;
+          const top = Math.floor(e.home.split(',')[1]) * S;
+          if (e.y > top + S) e.y = top - 20;
+          if (e.y < top - 24) e.y = top + S;
+          break; }
+        case 'cat': {
+          e.petCd = Math.max(0, e.petCd - dt);
+          e.t -= dt;
+          if (e.t <= 0){ e.t = 1.5 + Math.random()*3; e.dir = Math.random()<0.5?-1:1;
+            e.vx = (Math.random()<0.6?e.dir*14:0); e.vy = (Math.random()-0.5)*10; }
+          const nx = e.x + e.vx*dt, ny = e.y + e.vy*dt;
+          if (!Collision.blocked(nx, ny, e.w, e.h)){ e.x = nx; e.y = ny; } else { e.vx*=-1; e.vy*=-1; }
+          break; }
+        case 'pigeon': {
+          const dx = e.x - P.x, dy = e.y - P.y, d = Math.hypot(dx,dy);
+          if (d < 34 && (P.moving)){ e.flee = 1; e.vx = dx/d*90; e.vy = dy/d*90 - 40; }
+          if (e.flee > 0){ e.flee -= dt; e.x += e.vx*dt; e.y += e.vy*dt; e.vy += 60*dt; e.vx*=0.94; }
+          else { e.bob += dt*6; }
+          break; }
+        case 'ped': {          // circulating crowd — catcalls when Vaishnavi passes
+          e.ang += e.spd * dt;
+          const nx = e.cx + Math.cos(e.ang)*e.r, ny = e.cy + Math.sin(e.ang)*e.r;
+          e.face = Math.abs(nx-e.x) > Math.abs(ny-e.y) ? (nx>e.x?'right':'left') : (ny>e.y?'down':'up');
+          e.x = nx; e.y = ny; e.walkT += dt*7;
+          e.talkCd = Math.max(0, e.talkCd - dt);
+          if (e.sayT > 0) e.sayT -= dt;
+          const d = Math.hypot(e.x - P.x, e.y - P.y);
+          if (d < 60 && e.talkCd <= 0){ this.emitComment(e); e.talkCd = 2 + Math.random()*1.5; }
+          break; }
+        case 'kid': {
+          e.ang += dt*(2+Math.random()*0.5);
+          const nx = e.cx + Math.cos(e.ang)*14, ny = e.cy + Math.sin(e.ang)*10;
+          e.face = ny>e.y?'down':'up'; e.x = nx; e.y = ny; e.walkT += dt*9;
+          break; }
+        case 'football': {
+          e.x += e.vx*dt; e.y += e.vy*dt; e.vx*=0.96; e.vy*=0.96;
+          const dx = e.x - P.x, dy = e.y - P.y, d = Math.hypot(dx,dy);
+          if (d < 14){ e.vx = dx/d*120; e.vy = dy/d*120; }   // kick it away
+          break; }
+        case 'corn': e.steam += dt; break;
+        // --- Phase 5 ---
+        case 'threat': Threats.updateOne(e, dt); break;
+        case 'proj': {
+          e.x += e.vx*dt; e.y += e.vy*dt; e.z += e.vz*dt; e.vz -= 90*dt; e.life -= dt;
+          for (const o of Dyn.list) if (o.threat && !o.dead && Math.hypot(o.x-e.x,o.y-e.y) < 12){
+            o.scatter = 0.4; o.svx=e.vx*0.4; o.svy=e.vy*0.4; o.recover=1; if(o.state)o.state='recover';
+            o.stagger=1; plusText(o.x,o.y,'BONK!',PALETTE.bg.lime); e.z=-1; break; }
+          if (e.z <= 0 || e.life <= 0){ e.dead=true;
+            for (let i=0;i<5;i++) Particles.push({x:e.x,y:e.y,vx:(Math.random()-0.5)*80,vy:-Math.random()*80,t:0.4,c:PALETTE.bg.lime}); }
+          break; }
+        case 'surge': {
+          e.timer -= dt;
+          if (e.timer <= 0){ e.timer = 30;                       // metro surge every 30s
+            for (let i=0;i<8;i++){ const a=i/8*Math.PI*2;
+              Dyn.add({ type:'threat', threat:true, home:e.home, kind:'commuter', x:e.entrance.x, y:e.entrance.y,
+                w:12,h:10, tx:e.entrance.x+Math.cos(a)*120, ty:e.entrance.y+Math.sin(a)*120, life:6,
+                face:'down', walkT:0, touchCd:0, talkCd:0, sprite:'npc_crowder' }); } }
+          e.flash = e.timer < 3 ? 1 : 0;                          // entrance flashes 3s before
+          break; }
+        case 'pickup': e.bob += dt*5; break;
+        case 'throwable': break;
+        case 'aunties': {                                         // moving safe zone
+          e.ang += dt*0.3; e.x = e.cx + Math.cos(e.ang)*30; e.y = e.cy + Math.sin(e.ang)*12; e.walkT += dt*5;
+          break; }
+      }
+    }
+    // near-aunties = a moving safe zone; threats also avoid it
+    player.nearAunties = false;
+    for (const e of this.list) if (e.type==='aunties' && Math.hypot(e.x-player.x, e.y-player.y) < 34){ player.nearAunties = true; break; }
+    if (player.nearAunties) for (const e of this.list) if (e.threat){
+      for (const a of this.list){ if (a.type!=='aunties') continue;
+        const dx=e.x-a.x, dy=e.y-a.y, d=Math.hypot(dx,dy); if (d>0 && d<40){ e.x+=dx/d*30*dt; e.y+=dy/d*30*dt; } } }
+    // purge dead
+    for (let i=this.list.length-1;i>=0;i--) if (this.list[i].dead) this.list.splice(i,1);
+  },
+
+  /* petting a cat drains the meter */
+  tryPetCat(){
+    const P = player;
+    for (const e of this.list) if (e.type === 'cat' && e.petCd <= 0){
+      if (Math.hypot(e.x - P.x, e.y - P.y) < 20){
+        e.petCd = 8; P.meter = Math.max(0, P.meter - 5);
+        plusText(P.x, P.y - 20, '-5 \u2665', PALETTE.bg.metalH);
+        return true;
+      }
+    }
+    return false;
+  },
+
+  /* dynamic solid rects (tram body, moving car, parked-less) for collision */
+  solidRectsNear(rx, ry, rw, rh){
+    const out = [];
+    for (const e of this.list){
+      if ((e.type==='tram' && e.active) || e.type==='car'){
+        if (e.x < rx+rw+8 && e.x+e.w > rx-8 && e.y < ry+rh+8 && e.y+e.h > ry-8)
+          out.push({ x:e.x, y:e.y, w:e.w, h:e.h });
+      }
+    }
+    return out;
+  },
+};
+function homeLeft(e){ return Math.floor(e.home.split(',')[0]) * CONFIG.CHUNK_T * CONFIG.TILE; }
+
+/* floating text popups (meter deltas, BONK, etc.) */
+const Popups = [];
+const Particles = [];
+function plusText(x, y, txt, c){ Popups.push({ x, y, txt, c, t: 1 }); }
+
+
+/* A* on the (infinite) tile grid. Shared by the gold route line and by
+   NPC pursuit. Bounded by a node cap so an unreachable goal can't hang
+   the frame; on failure it returns the best-effort partial path toward
+   the closest reached node, which keeps NPCs and the route line moving. */
+const Pathfinder = {
+  MAX_NODES: 2200,
+  h(ax, ay, bx, by){ return Math.abs(ax - bx) + Math.abs(ay - by); },   // manhattan
+  // 8-neighbour, but diagonals only when both orthogonals are open (no corner-cut)
+  neighbours(tx, ty){
+    const N = [];
+    const open = (x, y) => World.walkableTile(x, y);
+    const e = open(tx + 1, ty), w = open(tx - 1, ty), s = open(tx, ty + 1), n = open(tx, ty - 1);
+    if (e) N.push([tx + 1, ty, 10]);
+    if (w) N.push([tx - 1, ty, 10]);
+    if (s) N.push([tx, ty + 1, 10]);
+    if (n) N.push([tx, ty - 1, 10]);
+    if (e && s && open(tx + 1, ty + 1)) N.push([tx + 1, ty + 1, 14]);
+    if (e && n && open(tx + 1, ty - 1)) N.push([tx + 1, ty - 1, 14]);
+    if (w && s && open(tx - 1, ty + 1)) N.push([tx - 1, ty + 1, 14]);
+    if (w && n && open(tx - 1, ty - 1)) N.push([tx - 1, ty - 1, 14]);
+    return N;
+  },
+  /* returns array of world-space waypoints {x,y} from start to goal (tile centres) */
+  find(sxW, syW, gxW, gyW){
+    const T = CONFIG.TILE;
+    let sx = Math.floor(sxW / T), sy = Math.floor(syW / T);
+    let gx = Math.floor(gxW / T), gy = Math.floor(gyW / T);
+    // nudge endpoints onto walkable tiles if they landed in a wall
+    if (!World.walkableTile(gx, gy)) { const p = this.nearestOpen(gx, gy); gx = p[0]; gy = p[1]; }
+    if (!World.walkableTile(sx, sy)) { const p = this.nearestOpen(sx, sy); sx = p[0]; sy = p[1]; }
+
+    const key = (x, y) => x + ',' + y;
+    const open = new Map();           // key -> node
+    const came = new Map();
+    const gScore = new Map();
+    const startK = key(sx, sy);
+    const start = { x: sx, y: sy, f: this.h(sx, sy, gx, gy) };
+    open.set(startK, start); gScore.set(startK, 0);
+    let best = start, bestH = start.f, count = 0;
+
+    while (open.size){
+      // pop lowest f (small maps → linear scan is fine and allocation-free)
+      let curK = null, cur = null, bf = Infinity;
+      for (const [k, n] of open) if (n.f < bf){ bf = n.f; cur = n; curK = k; }
+      open.delete(curK);
+      if (cur.x === gx && cur.y === gy){ best = cur; break; }
+      const hh = this.h(cur.x, cur.y, gx, gy);
+      if (hh < bestH){ bestH = hh; best = cur; }
+      if (++count > this.MAX_NODES) break;
+
+      for (const [nx, ny, cost] of this.neighbours(cur.x, cur.y)){
+        const nk = key(nx, ny);
+        const tentative = gScore.get(curK) + cost;
+        if (tentative < (gScore.get(nk) ?? Infinity)){
+          came.set(nk, curK);
+          gScore.set(nk, tentative);
+          const f = tentative + this.h(nx, ny, gx, gy) * 10;
+          const ex = open.get(nk);
+          if (ex){ ex.f = f; } else open.set(nk, { x: nx, y: ny, f });
+        }
+      }
+    }
+    // reconstruct from best reached toward goal
+    const path = [];
+    let k = key(best.x, best.y);
+    let guard = 0;
+    while (k && guard++ < 10000){
+      const [x, y] = k.split(',').map(Number);
+      path.push({ x: x * T + T / 2, y: y * T + T / 2 });
+      k = came.get(k);
+    }
+    path.reverse();
+    return path;
+  },
+  nearestOpen(tx, ty){
+    for (let r = 1; r <= 8; r++)
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++)
+        if (Math.abs(dx) === r || Math.abs(dy) === r)
+          if (World.walkableTile(tx + dx, ty + dy)) return [tx + dx, ty + dy];
+    return [tx, ty];
+  },
+  /* smooth: drop waypoints that lie on a clear straight line from the last kept */
+  simplify(path){
+    if (path.length < 3) return path;
+    const out = [path[0]];
+    let i = 0;
+    while (i < path.length - 1){
+      let j = path.length - 1;
+      while (j > i + 1 && !this.clearLine(path[i], path[j])) j--;
+      out.push(path[j]); i = j;
+    }
+    return out;
+  },
+  clearLine(a, b){
+    const T = CONFIG.TILE, steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / (T / 2));
+    for (let s = 0; s <= steps; s++){
+      const x = a.x + (b.x - a.x) * s / steps, y = a.y + (b.y - a.y) * s / steps;
+      if (!World.walkableTile(Math.floor(x / T), Math.floor(y / T))) return false;
+    }
+    return true;
+  },
+};
+
+/* ============================ COLLISION ============================ */
+/* Feet-only box vs solid tiles + solid entity rects, X then Y. */
+function rectsHit(a, b){ return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+
+const Collision = {
+  blocked(fx, fy, fw, fh, skipDyn){
+    const T = CONFIG.TILE;
+    const tx0 = Math.floor(fx / T), tx1 = Math.floor((fx + fw - 0.01) / T);
+    const ty0 = Math.floor(fy / T), ty1 = Math.floor((fy + fh - 0.01) / T);
+    for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++)
+      if (World.solidTileAt(tx, ty)) return true;
+    const box = { x: fx, y: fy, w: fw, h: fh };
+    for (const r of World.solidRectsNear(fx, fy, fw, fh))
+      if (!r.walk && rectsHit(box, r)) return true;
+    if (!skipDyn && typeof Dyn !== 'undefined')
+      for (const r of Dyn.solidRectsNear(fx, fy, fw, fh))
+        if (rectsHit(box, r)) return true;
+    return false;
+  },
+  /* move a body with a feet box, sliding along walls (X then Y) */
+  move(b, dx, dy){
+    if (dx !== 0){
+      if (!this.blocked(b.x + dx, b.y, b.fw, b.fh)) b.x += dx;
+      else { // binary nudge for smooth wall-hug
+        const s = Math.sign(dx);
+        while (Math.abs(dx) > 0.1){ dx /= 2;
+          if (!this.blocked(b.x + s * Math.abs(dx), b.y, b.fw, b.fh)) b.x += s * Math.abs(dx); }
+        b.vx = 0;
+      }
+    }
+    if (dy !== 0){
+      if (!this.blocked(b.x, b.y + dy, b.fw, b.fh)) b.y += dy;
+      else {
+        const s = Math.sign(dy);
+        while (Math.abs(dy) > 0.1){ dy /= 2;
+          if (!this.blocked(b.x, b.y + s * Math.abs(dy), b.fw, b.fh)) b.y += s * Math.abs(dy); }
+        b.vy = 0;
+      }
+    }
+  },
+};
+
+/* ======================== PLAYER (TEST SPRITE) ======================== */
+/* Full 24×32 character rigs are Phase 2. This is the engine-test rig:
+   correct proportions, 3/4 read, facing, walk bob — but placeholder art.
+   x,y is the CENTER of the feet box (16×10). */
+const player = {
+  x: 100, y: 60, vx: 0, vy: 0,
+  fw: 16, fh: 10,
+  face: 'down', moving: false, walkT: 0,
+  // phase-2 animation + facial state
+  pose: 'idle', animFrame: 0, animT: 0,
+  meter: 0,                 // debug crying meter to preview face states ([  ] keys)
+  action: 0,                // seconds remaining on an action pose
+};
+
+function updatePlayer(dt){
+  const P = player, C = CONFIG;
+  let ix = 0, iy = 0;
+  if (Input.held('left'))  ix -= 1;
+  if (Input.held('right')) ix += 1;
+  if (Input.held('up'))    iy -= 1;
+  if (Input.held('down'))  iy += 1;
+  const mag = Math.hypot(ix, iy);
+  if (mag > 0){ ix /= mag; iy /= mag; }          // normalized diagonals
+
+  let top = Input.held('run') ? C.RUN_SPEED : C.WALK_SPEED;
+  if (P.fx && P.fx.coffee > 0) top *= 1.3;                       // coffee: +30% speed
+  if (faceStateFor(P.meter) === 'worried') top *= 0.95;         // worried: −5%
+  if (mag > 0){
+    P.vx += ix * C.ACCEL * dt;
+    P.vy += iy * C.ACCEL * dt;
+    const v = Math.hypot(P.vx, P.vy);
+    if (v > top){ P.vx = P.vx / v * top; P.vy = P.vy / v * top; }
+    // facing from dominant axis
+    if (Math.abs(ix) >= Math.abs(iy)) P.face = ix < 0 ? 'left' : 'right';
+    else P.face = iy < 0 ? 'up' : 'down';
+  } else {
+    const v = Math.hypot(P.vx, P.vy);
+    if (v > 0){
+      const nv = Math.max(0, v - C.FRICTION * dt);
+      P.vx = P.vx / v * nv; P.vy = P.vy / v * nv;
+    }
+  }
+  P.moving = Math.hypot(P.vx, P.vy) > 4;
+  if (P.moving) P.walkT += dt * (Input.held('run') ? 13 : 9);
+
+  // feet box top-left from center
+  const fx = P.x - P.fw / 2, fy = P.y - P.fh / 2;
+  const body = { x: fx, y: fy, fw: P.fw, fh: P.fh, vx: P.vx, vy: P.vy };
+  Collision.move(body, P.vx * dt, P.vy * dt);
+  P.x = body.x + P.fw / 2; P.y = body.y + P.fh / 2;
+  P.vx = body.vx; P.vy = body.vy;
+
+  if (Input.justPressed('debugShake')) Camera.addTrauma(0.7);
+
+  // --- Phase 5 verbs ---
+  if (Input.justPressed('interact')) tryPickup();          // pick up / throw / pet
+  if (Input.justPressed('throw')){ if (P.carry) throwCarried(); }
+  if (Input.justPressed('hop')) startHop();
+  if (Input.justPressed('horn')) useHorn();
+  updateHop(dt);
+  // debug meter nudges still available for testing face states
+  if (Input.held('meterUp'))   P.meter = Math.min(50, P.meter + 30 * dt);
+  if (Input.held('meterDown')) P.meter = Math.max(0,  P.meter - 30 * dt);
+  if (Input.justPressed('rain')) Weather.rain = !Weather.rain;
+
+  // --- animation state machine ---
+  if (P.action > 0){ P.action -= dt; P.pose = 'action'; P.animFrame = P.action > 0.17 ? 0 : 1; }
+  else if (P.moving){
+    P.pose = 'walk';
+    P.animT += dt * (Input.held('run') ? 12 : 8);
+    P.animFrame = Math.floor(P.animT) % 4;
+  } else {
+    P.pose = 'idle';
+    P.animT += dt * 1.6;
+    P.animFrame = Math.floor(P.animT) % 2;
+  }
+
+  // --- navigation: route toward the active Level goal ---
+  Nav.update(dt);
+  Level.checkCheckpoints();
+}
+
+/* =============================== LEVEL =============================== */
+/* A chapter's route: start, goal landmark, and four checkpoints at
+   landmark chunks. Phase 5 will swap these per chapter; for the Phase-4
+   review the demo route runs the showcase strip east to the stadium. */
+const Level = {
+  name: 'DEMO · Gare de Saint-Denis',
+  start: { x: 128, y: 124 },
+  goal:  { x: 11*256 + 128, y: 124, name: 'STADE DE FRANCE' },
+  checkpoints: [
+    { x: 1*256+128, y: 124, name: 'Sortie gare',   hit:false },
+    { x: 4*256+128, y: 124, name: 'Marché',        hit:false },
+    { x: 6*256+128, y: 124, name: 'Pont du canal', hit:false },
+    { x: 9*256+128, y: 124, name: 'Approche',      hit:false },
+  ],
+  reached: 0,
+  cpFlash: 0,
+  init(){
+    const s = Save.get();
+    // resume from saved checkpoint if present
+    if (s.cpX != null && s.cpY != null){
+      player.x = s.cpX; player.y = s.cpY; this.reached = s.checkpoint||0;
+      for (let i=0;i<this.reached;i++) if (this.checkpoints[i]) this.checkpoints[i].hit = true;
+    } else { player.x = this.start.x; player.y = this.start.y; }
+    // spawn-safety: never start inside a solid prop
+    World.stream(player.x - 128, player.y - 128);
+    if (Collision.blocked(player.x - player.fw/2, player.y - player.fh/2, player.fw, player.fh)){
+      const T = CONFIG.TILE;
+      outer: for (let r = 1; r <= 20; r++)
+        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++){
+          const nx = player.x + dx*T, ny = player.y + dy*T;
+          if (!Collision.blocked(nx - player.fw/2, ny - player.fh/2, player.fw, player.fh)){ player.x=nx; player.y=ny; break outer; }
+        }
+    }
+    Camera.snap();
+  },
+  checkCheckpoints(){
+    for (let i=0;i<this.checkpoints.length;i++){
+      const c = this.checkpoints[i];
+      if (!c.hit && Math.hypot(player.x-c.x, player.y-c.y) < 40){
+        c.hit = true; this.reached = Math.max(this.reached, i+1);
+        player.meter = Math.min(player.meter, 15);         // reset meter to 15
+        this.cpFlash = 1.5;
+        Audio && Audio.blip && Audio.blip(880, 0.12);
+        Save.save({ checkpoint:this.reached, cpX:c.x, cpY:c.y });
+        plusText(player.x, player.y-24, 'CHECKPOINT', PALETTE.bg.metalH);
+      }
+    }
+    if (this.cpFlash>0) this.cpFlash -= 1/60;
+  },
+  reachedGoal(){ return Math.hypot(player.x-this.goal.x, player.y-this.goal.y) < 40; },
+  respawnAtCheckpoint(){
+    const c = this.reached>0 ? this.checkpoints[this.reached-1] : this.start;
+    player.x = c.x; player.y = c.y; player.meter = 15; Camera.snap();
+  },
+};
+
+/* ============================= NAVIGATION ============================= */
+/* Route line (ON/PULSE/OFF), compass, distance, minimap, full map,
+   landmark edge-anchors. Route + minimap share the grid pathfinder. */
+const Nav = {
+  goal: null, path: [], dashT: 0,
+  recalcTimer: 0, lastFrom: { x:0, y:0 },
+  mode: 'ON',                 // ON | PULSE | OFF
+  pulse: 0,                   // seconds of visibility remaining in PULSE mode
+  fullMap: false,
+  explored: new Set(),
+  init(){
+    const s = Save.get(); this.mode = s.routeMode || 'ON';
+    this.goal = Level.goal;                 // ensure non-null before first render
+  },
+  cycleMode(){
+    this.mode = this.mode==='ON' ? 'PULSE' : this.mode==='PULSE' ? 'OFF' : 'ON';
+    if (this.mode==='PULSE') this.pulse = 2;
+    Save.save({ routeMode: this.mode });
+  },
+  update(dt){
+    this.goal = Level.goal;
+    this.dashT = (this.dashT + dt/0.4) % 1;
+    if (this.pulse>0) this.pulse -= dt;
+    // mark explored chunk
+    const S = CONFIG.CHUNK_T*CONFIG.TILE;
+    this.explored.add(Math.floor(player.x/S)+','+Math.floor(player.y/S));
+    // recalc route
+    this.recalcTimer -= dt;
+    const movedFar = Math.hypot(player.x-this.lastFrom.x, player.y-this.lastFrom.y) > 4*CONFIG.TILE;
+    if (movedFar || this.recalcTimer<=0){
+      this.path = Pathfinder.simplify(Pathfinder.find(player.x, player.y, this.goal.x, this.goal.y));
+      this.lastFrom = { x:player.x, y:player.y };
+      this.recalcTimer = 0.5;
+      if (this.mode==='PULSE' && movedFar) this.pulse = 2;   // fade in when drifting
+    }
+  },
+  routeVisible(){ return this.mode==='ON' || (this.mode==='PULSE' && this.pulse>0); },
+  distanceM(){ return this.goal ? Math.round(Math.hypot(player.x-this.goal.x, player.y-this.goal.y)/CONFIG.PX_PER_M) : 0; },
+};
+
+/* ======================== CAMERA & SHAKE ======================== */
+const Camera = {
+  x: 0, y: 0, trauma: 0, ox: 0, oy: 0,
+  snap(){ this.x = player.x - CONFIG.VW / 2; this.y = player.y - CONFIG.VH / 2; },
+  addTrauma(t){ this.trauma = Math.min(1, this.trauma + t); },
+  update(dt){
+    const tx = player.x - CONFIG.VW / 2, ty = player.y - CONFIG.VH / 2;
+    this.x += (tx - this.x) * Math.min(1, CONFIG.CAM_LERP * dt);
+    this.y += (ty - this.y) * Math.min(1, CONFIG.CAM_LERP * dt);
+    this.trauma = Math.max(0, this.trauma - CONFIG.TRAUMA_DECAY * dt);
+    const s = CONFIG.MAX_SHAKE * this.trauma * this.trauma;
+    this.ox = s * (Math.random() * 2 - 1);
+    this.oy = s * (Math.random() * 2 - 1);
+  },
+};
+
+/* ===================== RENDER: TILES + Y-SORT ===================== */
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+/* Safety net: some browsers throw a TypeError if drawImage ever receives a
+   source that isn't a fully-decoded canvas/image. Skip those draws silently
+   instead of letting one bad frame crash the whole experience. */
+(function(){
+  const orig = ctx.drawImage.bind(ctx);
+  ctx.drawImage = function(img){
+    if (!img || (img.width === 0 && img.height === 0)) return;
+    try { return orig.apply(ctx, arguments); } catch (e) { /* skip bad source */ }
+  };
+})();
+
+function fitCanvas(){
+  const coarse = matchMedia('(pointer:coarse)').matches;
+  const availW = window.innerWidth, availH = window.innerHeight;
+  let s;
+  if (coarse){
+    // phone: fill the screen as much as possible (game is ~square, so height-bound
+    // in landscape → wide side-margins where the touch controls live)
+    s = Math.min(availW / CONFIG.VW, availH / CONFIG.VH) * 0.98;
+  } else {
+    // desktop: crisp integer scaling with a little breathing room
+    s = Math.max(1, Math.floor(Math.min(availW / CONFIG.VW, (availH * 0.96) / CONFIG.VH)));
+  }
+  cv.style.width  = Math.round(CONFIG.VW * s) + 'px';
+  cv.style.height = Math.round(CONFIG.VH * s) + 'px';
+}
+addEventListener('resize', fitCanvas);
+addEventListener('orientationchange', () => setTimeout(fitCanvas, 120));
+fitCanvas();
+
+function rect(x, y, w, h, c){ ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), w, h); }
+
+function drawTiles(){
+  const T = CONFIG.TILE, K = TileFactory.tiles;
+  const ox = Math.round(Camera.x - Camera.ox), oy = Math.round(Camera.y - Camera.oy);
+  const tx0 = Math.floor(ox / T) - 1, tx1 = tx0 + Math.ceil(CONFIG.VW / T) + 2;
+  const ty0 = Math.floor(oy / T) - 1, ty1 = ty0 + Math.ceil(CONFIG.VH / T) + 2;
+  const wf = Math.floor(perf.t * 2) % 2;              // water animation frame
+  for (let ty = ty0; ty <= ty1; ty++){
+    for (let tx = tx0; tx <= tx1; tx++){
+      let ch = World.tileAt(tx, ty);
+      if (ch === 'w') ch = 'w' + wf;
+      const img = K[ch] || K['g'];
+      ctx.drawImage(img, tx * T - ox, ty * T - oy);
+    }
+  }
+}
+
+/* animated dashed gold route line — flows one tile per 0.4 s toward the goal */
+function drawRouteLine(){
+  // checkpoint markers on the ground (always visible, teal when hit, gold when pending)
+  for (const c of Level.checkpoints){
+    const cx = c.x - Camera.x + Camera.ox, cy = c.y - Camera.y + Camera.oy;
+    if (cx < -20 || cx > CONFIG.VW+20 || cy < -20 || cy > CONFIG.VH+20) continue;
+    const col = c.hit ? PALETTE.bg.metalH : PALETTE.bg.gold;
+    const r = 6 + Math.round(Math.sin(perf.t*4)*1);
+    ctx.strokeStyle = col; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.stroke();
+    rect(cx-1, cy-1, 2, 2, col);
+  }
+  if (!Nav.routeVisible() || !Nav.goal || !Nav.path || Nav.path.length < 2) return;
+  const P = PALETTE.bg;
+  const alpha = (Nav.mode==='PULSE') ? Math.min(1, Nav.pulse) : 1;
+  ctx.globalAlpha = alpha;
+  const pts = [{ x: player.x, y: player.y }, ...Nav.path];
+  const dash = 5, gap = 4, period = dash + gap;
+  let carry = -(Nav.dashT * period);
+  for (let i = 0; i < pts.length - 1; i++){
+    const a = pts[i], b = pts[i + 1];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len < 0.5) continue;
+    const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
+    let d = carry;
+    while (d < len){
+      const s = Math.max(0, d), e = Math.min(len, d + dash);
+      if (e > 0){
+        const x1 = a.x + ux * s, y1 = a.y + uy * s;
+        const x2 = a.x + ux * e, y2 = a.y + uy * e;
+        const seg = Math.max(1, Math.round((e - s) / 2));
+        for (let k = 0; k <= seg; k++){
+          const t = k / seg;
+          rect((x1 + (x2 - x1) * t) - Camera.x + Camera.ox - 1,
+               (y1 + (y2 - y1) * t) - Camera.y + Camera.oy - 1, 2, 2, P.gold);
+        }
+      }
+      d += period;
+    }
+    carry = d - len;
+  }
+  ctx.globalAlpha = 1;
+  // goal marker: pulsing gold ring
+  const g = Nav.goal, pulse = 3 + Math.round(Math.sin(perf.t * 6) * 1);
+  const gx = g.x - Camera.x + Camera.ox, gy = g.y - Camera.y + Camera.oy;
+  rect(gx - pulse, gy - 1, pulse * 2, 2, P.gold);
+  rect(gx - 1, gy - pulse, 2, pulse * 2, P.gold);
+}
+
+/* minimal audio stub — full chiptune engine is Phase 6 */
+const Audio = { muted:false, blip(f,d){ try {
+  const AC = this._ac || (this._ac = new (window.AudioContext||window.webkitAudioContext)());
+  if (this.muted) return;
+  const o=AC.createOscillator(), g=AC.createGain(); o.type='square'; o.frequency.value=f;
+  g.gain.setValueAtTime(0.05,AC.currentTime); g.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+(d||0.1));
+  o.connect(g); g.connect(AC.destination); o.start(); o.stop(AC.currentTime+(d||0.1));
+} catch(e){} },
+  cry(){ try { const AC=this._ac||(this._ac=new(window.AudioContext||window.webkitAudioContext)()); if(this.muted)return;
+    const o=AC.createOscillator(),g=AC.createGain(); o.type='sawtooth';
+    o.frequency.setValueAtTime(600,AC.currentTime); o.frequency.exponentialRampToValueAtTime(120,AC.currentTime+1.2);
+    g.gain.setValueAtTime(0.08,AC.currentTime); g.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+1.3);
+    o.connect(g); g.connect(AC.destination); o.start(); o.stop(AC.currentTime+1.3); } catch(e){} },
+  win(){ [523,659,784,1046].forEach((f,i)=>setTimeout(()=>this.blip(f,0.14),i*110)); },
+};
+
+/* ---------------- COMPASS + DISTANCE (screen-edge arrow) ---------------- */
+function drawCompass(){
+  if (!Nav.goal) return;
+  const B = PALETTE.bg;
+  const cx = CONFIG.VW/2, cy = CONFIG.VH/2;
+  const dx = Nav.goal.x - player.x, dy = Nav.goal.y - player.y;
+  const ang = Math.atan2(dy, dx);
+  const distM = Nav.distanceM();
+  const near = distM < 100;
+  const col = near ? B.lime : B.gold;
+  // pin arrow to a ring near the screen edge
+  const rx = CONFIG.VW/2 - 22, ry = CONFIG.VH/2 - 26;
+  const ax = cx + Math.cos(ang) * rx, ay = cy + Math.sin(ang) * ry;
+  // triangle arrow
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.moveTo(ax + Math.cos(ang)*6, ay + Math.sin(ang)*6);
+  ctx.lineTo(ax + Math.cos(ang+2.5)*5, ay + Math.sin(ang+2.5)*5);
+  ctx.lineTo(ax + Math.cos(ang-2.5)*5, ay + Math.sin(ang-2.5)*5);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = B.void_; ctx.fillRect(ax-14, ay+6, 30, 8);
+  ctx.fillStyle = col; ctx.font = '7px monospace';
+  ctx.fillText(distM + ' m', ax-12, ay+13);
+}
+
+/* ---------------- LANDMARK EDGE-ANCHORS ---------------- */
+/* The Basilique spire and Stade roof always show as edge markers,
+   so you can navigate even with all UI off. */
+const LANDMARKS = [
+  { name:'BASILIQUE', x: 10*256+64, y: 1*256, col:()=>PALETTE.bg.rockL, glyph:'basilique' },
+  { name:'STADE',     x: 11*256+128, y: 128,  col:()=>PALETTE.bg.white,  glyph:'stade' },
+];
+function drawLandmarkAnchors(){
+  const B = PALETTE.bg;
+  for (const L of LANDMARKS){
+    const sx = L.x - Camera.x, sy = L.y - Camera.y;
+    const onScreen = sx>=0 && sx<CONFIG.VW && sy>=0 && sy<CONFIG.VH;
+    if (onScreen) continue;                       // only when off-screen
+    const cx = CONFIG.VW/2, cy = CONFIG.VH/2;
+    const ang = Math.atan2(L.y-player.y, L.x-player.x);
+    const ex = Math.max(8, Math.min(CONFIG.VW-8, cx + Math.cos(ang)*(CONFIG.VW/2-10)));
+    const ey = Math.max(20, Math.min(CONFIG.VH-8, cy + Math.sin(ang)*(CONFIG.VH/2-14)));
+    // tiny landmark glyph
+    ctx.fillStyle = L.col();
+    if (L.glyph==='basilique'){ rect(ex-2, ey-4, 4, 8, L.col()); rect(ex-1, ey-7, 2, 3, L.col()); }
+    else { ctx.strokeStyle=B.white; ctx.lineWidth=1; ctx.beginPath(); ctx.ellipse(ex, ey, 5, 3, 0, 0, Math.PI*2); ctx.stroke(); }
+    ctx.fillStyle = B.void_; ctx.fillRect(ex-16, ey+5, 34, 7);
+    ctx.fillStyle = B.metalH; ctx.font = '6px monospace'; ctx.fillText(L.name, ex-14, ey+11);
+  }
+}
+
+/* ---------------- MINIMAP (top-right) + FULL MAP ---------------- */
+function templateColor(name){
+  const B = PALETTE.bg;
+  switch (name){
+    case 'park': return B.grassL;
+    case 'canal_quay': case 'canal_bridge': return B.waterD;
+    case 'market_square': return B.brick;
+    case 'basilique_square': return B.rockL;
+    case 'stadium_concourse': return B.rockL;
+    case 'construction_site': return '#5a3a12';
+    case 'underpass': return '#0a0a0c';
+    case 'rer_station': case 'tram_platform': return B.metal;
+    default: return B.ground;
+  }
+}
+function drawMinimap(full){
+  if (!Nav.goal) return;
+  const B = PALETTE.bg;
+  const S = CONFIG.CHUNK_T * CONFIG.TILE;
+  const size = full ? 168 : 64;
+  const x0 = full ? (CONFIG.VW-size)/2 : CONFIG.VW - size - 6;
+  const y0 = full ? (CONFIG.VH-size)/2 : 6;
+  const worldPerPx = full ? 90 : 52;            // zoom
+  // frame
+  rect(x0-2, y0-2, size+4, size+4, B.void_);
+  rect(x0-1, y0-1, size+2, 1, B.metalH); rect(x0-1, y0+size, size+2, 1, B.metalH);
+  rect(x0-1, y0-1, 1, size+2, B.metalH); rect(x0+size, y0-1, 1, size+2, B.metalH);
+  rect(x0, y0, size, size, '#04040a');
+  const cxw = player.x, cyw = player.y;
+  // explored chunk blocks
+  const pxPerChunk = S / worldPerPx;
+  for (const key of Nav.explored){
+    const [ccx, ccy] = key.split(',').map(Number);
+    const wx = ccx*S + S/2, wy = ccy*S + S/2;
+    const mx = x0 + size/2 + (wx-cxw)/worldPerPx, my = y0 + size/2 + (wy-cyw)/worldPerPx;
+    if (mx < x0-2 || mx > x0+size+2 || my < y0-2 || my > y0+size+2) continue;
+    const ch = World.chunks.get(key);
+    ctx.fillStyle = ch ? templateColor(ch.template) : B.ground;
+    ctx.fillRect(mx - pxPerChunk/2, my - pxPerChunk/2, Math.ceil(pxPerChunk), Math.ceil(pxPerChunk));
+  }
+  const plot = (wx, wy) => ({ x: x0 + size/2 + (wx-cxw)/worldPerPx, y: y0 + size/2 + (wy-cyw)/worldPerPx });
+  const inMap = p => p.x>=x0 && p.x<x0+size && p.y>=y0 && p.y<y0+size;
+  // safe zones (teal dots)
+  const c0x=Math.floor((cxw-worldPerPx*size/2)/S)-1, c1x=Math.floor((cxw+worldPerPx*size/2)/S)+1;
+  const c0y=Math.floor((cyw-worldPerPx*size/2)/S)-1, c1y=Math.floor((cyw+worldPerPx*size/2)/S)+1;
+  for (let cy=c0y;cy<=c1y;cy++) for (let cx=c0x;cx<=c1x;cx++){
+    if (!Nav.explored.has(cx+','+cy)) continue;
+    for (const z of World.get(cx,cy).safe){ const p=plot(cx*S+z.x+z.w/2, cy*S+z.y+z.h/2);
+      if (inMap(p)){ ctx.fillStyle=B.metalH; ctx.fillRect(p.x|0, p.y|0, 1, 1); } }
+  }
+  // crowd clusters (red smudges)
+  const clusters = {};
+  for (const e of Dyn.list) if (e.type==='ped'){ const k=(e.cx|0)+','+(e.cy|0); (clusters[k]=clusters[k]||{x:e.cx,y:e.cy,n:0}).n++; }
+  for (const k in clusters){ const c=clusters[k]; if (c.n<2) continue; const p=plot(c.x,c.y);
+    if (inMap(p)){ ctx.fillStyle='#E43B44'; ctx.fillRect((p.x|0)-1,(p.y|0)-1,3,3); } }
+  // checkpoints
+  for (const c of Level.checkpoints){ const p=plot(c.x,c.y); if(inMap(p)){ ctx.fillStyle=c.hit?B.metalH:B.gold; ctx.fillRect((p.x|0)-1,(p.y|0)-1,2,2);} }
+  // goal (pulsing gold)
+  const gp = plot(Nav.goal.x, Nav.goal.y);
+  if (inMap(gp)){ const s=1+(Math.sin(perf.t*6)>0?1:0); ctx.fillStyle=B.gold; ctx.fillRect((gp.x|0)-s,(gp.y|0)-s,s*2+1,s*2+1); }
+  else { // clamp goal to edge with arrow
+    const ang=Math.atan2(Nav.goal.y-cyw, Nav.goal.x-cxw);
+    const ex=x0+size/2+Math.cos(ang)*(size/2-3), ey=y0+size/2+Math.sin(ang)*(size/2-3);
+    ctx.fillStyle=B.gold; ctx.fillRect(ex-1,ey-1,3,3);
+  }
+  // player (white dot)
+  ctx.fillStyle=B.white; ctx.fillRect(x0+size/2-1, y0+size/2-1, 2, 2);
+  if (full){ ctx.fillStyle=B.gold; ctx.font='7px monospace'; ctx.fillText('CARTE — '+Level.name, x0, y0-4);
+    ctx.fillStyle=B.metal; ctx.fillText('[SHIFT+TAB] close', x0, y0+size+9); }
+}
+
+/* safe-zone teal glow painted on the ground (under everything) */
+function drawSafeZones(){
+  const S = CONFIG.CHUNK_T * CONFIG.TILE;
+  const c0x = Math.floor(Camera.x / S) - 1, c1x = Math.floor((Camera.x + CONFIG.VW) / S) + 1;
+  const c0y = Math.floor(Camera.y / S) - 1, c1y = Math.floor((Camera.y + CONFIG.VH) / S) + 1;
+  for (let cy = c0y; cy <= c1y; cy++) for (let cx = c0x; cx <= c1x; cx++){
+    const bx = cx * S, by = cy * S;
+    for (const z of World.get(cx, cy).safe){
+      const sx = bx + z.x - Camera.x + Camera.ox, sy = by + z.y - Camera.y + Camera.oy;
+      const pulse = 0.10 + Math.sin(perf.t * 3 + z.x) * 0.04;
+      ctx.fillStyle = `rgba(72,204,200,${pulse})`;
+      ctx.fillRect(sx, sy, z.w, z.h);
+      ctx.fillStyle = PALETTE.bg.metalH;
+      for (let i = 0; i < z.w; i += 4){ ctx.fillRect(sx + i, sy, 2, 1); ctx.fillRect(sx + i, sy + z.h - 1, 2, 1); }
+      for (let i = 0; i < z.h; i += 4){ ctx.fillRect(sx, sy + i, 1, 2); ctx.fillRect(sx + z.w - 1, sy + i, 1, 2); }
+    }
+  }
+}
+
+/* tall props, dynamic entities & characters render through one Y-sorted queue */
+function gatherDrawables(){
+  const q = [];
+  const S = CONFIG.CHUNK_T * CONFIG.TILE;
+  const c0x = Math.floor(Camera.x / S) - 1, c1x = Math.floor((Camera.x + CONFIG.VW) / S) + 1;
+  const c0y = Math.floor(Camera.y / S) - 1, c1y = Math.floor((Camera.y + CONFIG.VH) / S) + 1;
+  for (let cy = c0y; cy <= c1y; cy++) for (let cx = c0x; cx <= c1x; cx++){
+    const bx = cx * S, by = cy * S;
+    for (const e of World.get(cx, cy).ents){
+      const ex = bx + e.x, ey = by + e.y;
+      const ys = PROP_YSORT(e, ey);
+      q.push({ y: ys, draw: () => drawProp(ex, ey, e) });
+    }
+  }
+  // dynamic entities
+  for (const e of Dyn.list){
+    if (e.x - Camera.x < -80 || e.x - Camera.x > CONFIG.VW + 80 ||
+        e.y - Camera.y < -80 || e.y - Camera.y > CONFIG.VH + 80) continue;
+    q.push({ y: e.y + (e.h || 8), draw: () => drawDyn(e) });
+  }
+  q.push({ y: player.y + player.fh / 2, draw: drawPlayer });
+  if (typeof Escort !== 'undefined' && Escort.active && Escort.e)
+    q.push({ y: Escort.e.y + 5, draw: () => Escort.draw() });
+  q.sort((a, b) => a.y - b.y);
+  return q;
+}
+
+function PROP_YSORT(e, ey){
+  switch (e.kind){
+    case 'building': case 'stationhall': case 'markethall': case 'basilique':
+    case 'stadium': case 'scaffold': return ey + e.h;
+    case 'tree': return ey + 16;
+    case 'lamp': return ey + 4;
+    case 'lockgate': case 'crane': return ey + 12;
+    case 'washing': case 'graffiti': case 'mural': case 'awning': case 'sign_rer':
+    case 'sign_tram': case 'sign_stade': case 'sign_dir': return ey + 2;   // wall-mounted, sort low
+    default: return ey + (PROP_FOOT(e)?.h || 8) + (PROP_FOOT(e)?.dy || 0);
+  }
+}
+
+/* ---- static prop dispatcher ---- */
+function drawProp(x, y, e){
+  const sx = x - Camera.x + Camera.ox, sy = y - Camera.y + Camera.oy;
+  const fn = PROP_DRAW[e.kind];
+  if (fn) fn(sx, sy, e);
+}
+const B = PALETTE.bg;
+const R2 = (x,y,w,h,c)=>rect(x,y,w,h,c);
+function facadeBlock(sx, sy, w, h, opt){
+  opt = opt||{};
+  const K = TileFactory.tiles;
+  rect(sx-1, sy-1, w+2, h+2, B.void_);
+  for (let yy=0; yy<h; yy+=8) for (let xx=0; xx<w; xx+=8) ctx.drawImage(K['k'], sx+xx, sy+yy);
+  rect(sx, sy, w, 4, B.brickS); rect(sx, sy+4, w, 1, B.void_);
+  for (let wy=sy+8; wy<sy+h-12; wy+=10) for (let wx=sx+4; wx<sx+w-6; wx+=10){
+    rect(wx, wy, 5, 6, B.void_);
+    if ((wx+wy+(opt.win||0))%3===0) rect(wx+1, wy+1, 3, 4, B.gold);
+    else rect(wx+1, wy+1, 3, 2, B.metal);
+  }
+  // door
+  const dx = sx+Math.floor(w/2)-4;
+  rect(dx, sy+h-11, 8, 11, B.void_); rect(dx+1, sy+h-10, 6, 10, B.brickS);
+  if (opt.shutter){ for (let i=0;i<w-4;i+=3) rect(sx+2+i, sy+h-12, 2, 11, B.metal); }
+}
+const PROP_DRAW = {
+  building:(sx,sy,e)=>facadeBlock(sx,sy,e.w,e.h,{win:e.win,shutter:e.shutter}),
+  stationhall:(sx,sy,e)=>{ facadeBlock(sx,sy,e.w,e.h,{win:e.win});
+    rect(sx, sy-4, e.w, 4, B.metal); rect(sx+4, sy-3, e.w-8, 2, B.metalH); },
+  markethall:(sx,sy,e)=>{ rect(sx-1,sy-1,e.w+2,e.h+2,B.void_);
+    rect(sx,sy,e.w,e.h,B.rockS);
+    // arched roof ribs
+    for (let i=0;i<e.w;i+=12){ rect(sx+i,sy,2,e.h,B.metal); }
+    rect(sx,sy,e.w,6,B.metal); rect(sx,sy+2,e.w,1,B.metalH);
+    // open front (dark interior with stalls hint)
+    rect(sx+3,sy+e.h-14,e.w-6,14,B.void_); },
+  basilique:(sx,sy,e)=>{ rect(sx-1,sy-1,e.w+2,e.h+2,B.void_);
+    rect(sx,sy,e.w,e.h,B.rockL);
+    // two gothic towers
+    rect(sx+6,sy-16,14,16,B.rockL); rect(sx+e.w-20,sy-16,14,16,B.rockL);
+    rect(sx+11,sy-24,4,8,B.rockL); rect(sx+e.w-15,sy-22,4,6,B.rockL);
+    rect(sx+12,sy-28,2,4,B.rockL);
+    // rose window
+    rect(sx+e.w/2-5,sy+10,10,10,B.gold); rect(sx+e.w/2-3,sy+12,6,6,B.rockS);
+    // lancet windows
+    for (let i=0;i<5;i++) rect(sx+10+i*(e.w-20)/5, sy+e.h-20, 4, 18, B.void_);
+    rect(sx,sy,e.w,3,B.rockS); },
+  stadium:(sx,sy,e)=>{ rect(sx-1,sy-1,e.w+2,e.h+2,B.void_);
+    rect(sx,sy,e.w,e.h,B.rockL);
+    // the elliptical floating roof ring
+    ctx.strokeStyle=B.white; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.ellipse(sx+e.w/2, sy+20, e.w/2-6, 16, 0, 0, Math.PI*2); ctx.stroke();
+    ctx.strokeStyle=B.metal; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.ellipse(sx+e.w/2, sy+20, e.w/2-10, 12, 0, 0, Math.PI*2); ctx.stroke();
+    rect(sx,sy+e.h-6,e.w,6,B.rockS); },
+  scaffold:(sx,sy,e)=>{ for (let xx=0;xx<e.w;xx+=12) rect(sx+xx,sy,2,e.h,B.metal);
+    for (let yy=0;yy<e.h;yy+=12) rect(sx,sy+yy,e.w,2,B.metal);
+    rect(sx-1,sy-1,e.w+2,1,B.gold); },
+  crane:(sx,sy,e)=>{ rect(sx+4,sy,4,44,B.gold); rect(sx-14,sy+2,36,3,B.gold);
+    rect(sx-14,sy+5,3,8,B.void_); rect(sx+3,sy,6,2,B.void_); },
+  tree:(sx,sy)=>{ rect(sx+5,sy+8,6,8,B.rockS); rect(sx+6,sy+8,2,8,B.rockL);
+    rect(sx-1,sy-9,18,15,B.void_);
+    for (let yy=0;yy<13;yy++) for (let xx=0;xx<16;xx++){
+      const edge=(xx<2||xx>13)&&(yy<2||yy>10); if(edge) continue;
+      rect(sx+xx,sy-8+yy,1,1,(xx+yy)%2===0?B.grassL:B.grassS);
+    }
+    rect(sx+3,sy-6,2,1,B.tuft); rect(sx+10,sy-3,2,1,B.tuft); },
+  lamp:(sx,sy)=>{ rect(sx,sy-18,2,22,B.void_); rect(sx,sy-18,1,22,B.rockL);
+    rect(sx-2,sy-21,6,4,B.gold); rect(sx-1,sy-20,4,2,B.white); },
+  lockgate:(sx,sy)=>{ rect(sx-1,sy-1,16,12,B.void_); rect(sx,sy,14,10,B.metal);
+    rect(sx+6,sy,2,10,B.void_); rect(sx,sy,14,2,B.metalH); },
+  fountain:(sx,sy)=>{ rect(sx-1,sy-1,30,24,B.void_); rect(sx,sy,28,22,B.rockL);
+    rect(sx+3,sy+3,22,14,B.waterD); for(let i=0;i<3;i++) rect(sx+6+i*6,sy+4+((Math.floor(perf.t*4)+i)%2),3,2,B.waterH);
+    rect(sx+12,sy-4,4,8,B.rockS); },
+  kiosk:(sx,sy)=>{ rect(sx-1,sy-1,18,18,B.void_); rect(sx,sy,16,16,B.maroonKiosk||'#3a2a1a');
+    rect(sx,sy,16,4,B.maroon); rect(sx+2,sy+6,12,8,B.gold); rect(sx+3,sy+7,10,6,B.rockS); },
+  phonebooth:(sx,sy)=>{ rect(sx-1,sy-1,12,18,B.void_); rect(sx,sy,10,16,B.metal);
+    rect(sx+1,sy+1,8,10,B.metalH); rect(sx+2,sy+2,6,8,B.void_); },
+  busshelter:(sx,sy,e)=>{ rect(sx,sy,e.w,3,B.metal); rect(sx,sy,3,14,B.metal); rect(sx+e.w-3,sy,3,14,B.metal);
+    rect(sx+3,sy+3,e.w-6,9,'rgba(72,204,200,0.18)'); rect(sx+4,sy+9,e.w-8,3,B.rockL); },
+  shelter:(sx,sy,e)=>{ rect(sx,sy,e.w,3,B.metal); rect(sx,sy+3,e.w,1,B.metalH);
+    rect(sx,sy,2,16,B.metal); rect(sx+e.w-2,sy,2,16,B.metal);
+    rect(sx+2,sy+3,e.w-4,10,'rgba(72,204,200,0.16)'); },
+  stall:(sx,sy,e)=>{ rect(sx-1,sy-1,20,16,B.void_); rect(sx,sy,18,4,e.c);
+    rect(sx,sy+4,18,2,B.rockS); rect(sx+2,sy+6,14,8,B.rockL);
+    for(let i=0;i<3;i++) rect(sx+3+i*5,sy+7,3,3,i%2?B.gold:B.grassL); },
+  parkedcar:(sx,sy,e)=>{ rect(sx-1,sy-1,28,14,B.void_); rect(sx,sy,26,12,e.c||'#556');
+    rect(sx+2,sy+2,22,4,B.metalH); rect(sx+3,sy+3,8,3,B.void_); rect(sx+15,sy+3,8,3,B.void_);
+    rect(sx+2,sy+9,4,3,B.void_); rect(sx+20,sy+9,4,3,B.void_); },
+  dumpster:(sx,sy)=>{ rect(sx-1,sy-1,20,16,B.void_); rect(sx,sy,18,14,B.metal);
+    rect(sx,sy,18,3,B.metalH); rect(sx+2,sy+5,14,7,shadeBg(B.metal,0.7)); },
+  bin:(sx,sy,e)=>{ rect(sx+1,sy+1,10,12,B.void_); rect(sx+2,sy+2,8,10,e.lime?B.lime:B.metal);
+    rect(sx+2,sy+2,8,2,B.void_); },
+  planter:(sx,sy)=>{ rect(sx-1,sy-1,18,14,B.void_); rect(sx,sy,16,12,B.brickS);
+    rect(sx+2,sy-3,12,5,B.grassL); rect(sx+4,sy-4,3,2,B.tuft); rect(sx+9,sy-4,3,2,B.tuft); },
+  bollard:(sx,sy)=>{ rect(sx+1,sy,4,8,B.void_); rect(sx+2,sy+1,2,6,B.metal); rect(sx+2,sy+1,2,1,B.gold); },
+  barrier:(sx,sy)=>{ rect(sx-1,sy+3,20,8,B.void_); for(let i=0;i<18;i+=4){ rect(sx+i,sy+4,2,6,B.gold); rect(sx+i+2,sy+4,2,6,B.void_);} },
+  cone:(sx,sy,e)=>{ rect(sx+2,sy,4,8,B.void_); rect(sx+2,sy+2,4,6,e.lime?B.lime:B.gold); rect(sx+3,sy+4,2,4,B.white); },
+  bench:(sx,sy)=>{ rect(sx-1,sy+5,28,8,B.void_); rect(sx,sy+6,26,3,B.rockL); rect(sx+2,sy+9,3,4,B.rockS); rect(sx+21,sy+9,3,4,B.rockS); },
+  column:(sx,sy)=>{ rect(sx-1,sy-1,14,16,B.void_); rect(sx,sy,12,14,B.rockL); rect(sx+1,sy,3,14,B.rockS); rect(sx,sy,12,2,B.rockS); },
+  gate:(sx,sy)=>{ rect(sx-1,sy-1,14,18,B.void_); rect(sx,sy,12,16,B.metal); rect(sx+5,sy,2,16,B.void_);
+    rect(sx,sy,12,2,B.metalH); },
+  awning:(sx,sy,e)=>{ for(let i=0;i<e.w;i+=6){ rect(sx+i,sy,4,4,e.c); rect(sx+i+4,sy,2,4,B.white);} rect(sx,sy+4,e.w,1,B.void_); },
+  washing:(sx,sy,e)=>{ rect(sx,sy,e.w,1,B.void_);
+    const cols=[B.white,B.maroon,B.metalH,B.gold];
+    for(let i=4;i<e.w;i+=8){ rect(sx+i,sy+1,5,7+((i)%2)*2,cols[(i/8)%4|0]); } },
+  graffiti:(sx,sy,e)=>{ for(let i=0;i<e.w;i+=10){ rect(sx+i,sy,7,4,[B.maroon,B.metal,B.gold,B.tuft][(i/10)%4|0]); rect(sx+i+1,sy+1,3,2,B.white);} },
+  mural:(sx,sy,e)=>{ rect(sx-1,sy-1,e.w+2,14,B.void_); rect(sx,sy,e.w,12,B.rockS);
+    // tiny basilica painted on the wall
+    rect(sx+e.w/2-6,sy+2,12,9,B.rockL); rect(sx+e.w/2-2,sy-2,4,4,B.rockL); rect(sx+e.w/2-1,sy-4,2,2,B.rockL);
+    rect(sx+e.w/2-1,sy+5,2,2,B.gold); },
+  busker:(sx,sy)=>{ rect(sx,sy,10,4,B.void_); rect(sx+1,sy+1,8,2,B.gold); // guitar case
+    rect(sx+3,sy-2,3,3,B.maroon); },
+  sign_rer:(sx,sy,e)=>{ rect(sx-1,sy-1,60,10,B.void_); rect(sx,sy,58,8,B.metal);
+    ctx.fillStyle=B.white; ctx.font='6px monospace'; ctx.fillText(e.txt||'RER', sx+2, sy+6); },
+  sign_tram:(sx,sy,e)=>{ rect(sx,sy-14,2,14,B.void_); rect(sx-6,sy-22,14,10,B.metal);
+    ctx.fillStyle=B.white; ctx.font='7px monospace'; ctx.fillText(e.line||'T1', sx-3, sy-14); },
+  sign_stade:(sx,sy)=>{ rect(sx-1,sy-1,58,12,B.void_); rect(sx,sy,56,10,B.metal);
+    ctx.fillStyle=B.gold; ctx.font='7px monospace'; ctx.fillText('STADE DE FRANCE', sx+1, sy+7); },
+  sign_dir:(sx,sy,e)=>{ rect(sx+2,sy,2,16,B.void_);                     // post
+    const w=44, x0=e.dir==='right'?sx-w+6:sx; 
+    rect(x0-1,sy-13,w+2,12,B.void_); rect(x0,sy-12,w,10,B.metal); rect(x0,sy-12,w,1,B.metalH);
+    ctx.fillStyle=B.white; ctx.font='6px monospace'; ctx.fillText(e.txt||'GARE', x0+ (e.dir==='right'?8:2), sy-4);
+    // arrow
+    const ay=sy-8; ctx.fillStyle=B.gold;
+    if (e.dir==='right'){ ctx.beginPath(); ctx.moveTo(x0+w-2,ay); ctx.lineTo(x0+w-7,ay-3); ctx.lineTo(x0+w-7,ay+3); ctx.closePath(); ctx.fill(); }
+    else { ctx.beginPath(); ctx.moveTo(x0+2,ay); ctx.lineTo(x0+7,ay-3); ctx.lineTo(x0+7,ay+3); ctx.closePath(); ctx.fill(); } },
+  railtie:(sx,sy)=>{ rect(sx,sy+2,10,2,B.rockS); rect(sx+1,sy,1,6,B.metal); rect(sx+7,sy,1,6,B.metal); },
+};
+function shadeBg(h,f){ const n=parseInt(h.slice(1),16); const r=(n>>16)*f,g=((n>>8)&255)*f,b=(n&255)*f;
+  return '#'+[r,g,b].map(v=>Math.round(v).toString(16).padStart(2,'0')).join(''); }
+
+/* ---- dynamic entity dispatcher ---- */
+function drawDyn(e){
+  const sx = e.x - Camera.x + Camera.ox, sy = e.y - Camera.y + Camera.oy;
+  switch (e.type){
+    case 'tram': {
+      if (!e.active) return;
+      rect(sx-1, sy-1, e.w+2, e.h+2, B.void_);
+      rect(sx, sy, e.w, e.h, B.metal);
+      rect(sx, sy, e.w, 3, B.metalH);
+      for (let i=3;i<e.w-3;i+=8) rect(sx+i, sy+5, 5, 6, B.waterD);   // windows
+      rect(sx, sy+e.h-3, e.w, 3, B.rockS);
+      if (e.bell>0 && Math.sin(perf.t*20)>0){ rect(sx+e.w-4, sy-4, 3, 3, B.gold); } // bell light
+      rect(sx+1, sy+e.h/2, 2, 2, B.gold); rect(sx+e.w-3, sy+e.h/2, 2, 2, B.maroon);
+      break; }
+    case 'car': {
+      rect(sx-1, sy-1, e.w+2, e.h+2, B.void_);
+      rect(sx, sy, e.w, e.h, e.c);
+      rect(sx+2, sy+2, e.w-4, 3, B.metalH);
+      rect(sx+e.w-2, sy+2, 2, 2, B.gold); rect(sx+e.w-2, sy+e.h-4, 2, 2, B.gold); // headlights
+      break; }
+    case 'barge': {
+      rect(sx-1, sy-1, 50, 22, B.void_); rect(sx, sy, 48, 20, B.rockS);
+      rect(sx+2, sy+2, 44, 4, B.rockL); rect(sx+4, sy+8, 12, 8, B.metal); rect(sx+5, sy+9, 4, 3, B.metalH);
+      break; }
+    case 'cat': {
+      ctx.fillStyle='rgba(4,2,4,0.4)'; ctx.fillRect(sx-1,sy+5,10,2);
+      rect(sx, sy, 8, 5, e.c); rect(sx+(e.dir>0?7:-1), sy+1, 2, 3, e.c); // body+head
+      rect(sx+(e.dir>0?8:0), sy, 1, 2, e.c); // ear
+      rect(sx+(e.dir>0?-1:8), sy+1, 2, 1, e.c); // tail
+      rect(sx+(e.dir>0?7:0), sy+2, 1, 1, B.gold); // eye
+      break; }
+    case 'pigeon': {
+      rect(sx, sy+Math.sin(e.bob)*0.5, 5, 4, B.metal);
+      rect(sx+(Math.random()<0.5?0:4), sy, 1, 2, B.rockS);
+      rect(sx+2, sy+4, 1, 1, B.gold);
+      break; }
+    case 'ped': case 'kid': {
+      const set = SPRITES[e.sprite][e.face];
+      const fr = set.walk[Math.floor(e.walkT)%4];
+      blitSprite(fr, e.x, e.y + (e.type==='kid'?3:5), {});
+      break; }
+    case 'football': {
+      ctx.fillStyle='rgba(4,2,4,0.4)'; ctx.fillRect(sx-1,sy+5,8,2);
+      rect(sx, sy, 6, 6, B.lime); rect(sx+2, sy+2, 2, 2, B.void_);
+      break; }
+    case 'corn': {
+      rect(sx-1,sy-1,14,18,B.void_); rect(sx,sy,12,16,B.brickS);
+      rect(sx+1,sy+2,10,3,B.gold); // corn tray
+      for (let i=0;i<3;i++) rect(sx+2+i*3,sy+2,2,3,B.tuft);
+      const s=Math.floor(e.steam*3)%3;
+      rect(sx+5, sy-4-s, 2, 2, 'rgba(252,252,252,0.4)');
+      break; }
+    // --- Phase 5 ---
+    case 'threat': {
+      // telegraphs drawn under/over the sprite
+      if (e.kind==='grabber' && e.state==='tele'){ const p=Math.sin(perf.t*30)>0;
+        ctx.strokeStyle=p?B.gold:B.void_; ctx.lineWidth=1; ctx.beginPath(); ctx.arc(sx,sy,10,0,Math.PI*2); ctx.stroke(); }
+      if (e.kind==='filmer' && e.face){ // vision cone
+        const d={down:[0,1],up:[0,-1],left:[-1,0],right:[1,0]}[e.face];
+        ctx.fillStyle = e.filming ? 'rgba(228,59,68,0.14)' : 'rgba(72,204,200,0.10)';
+        ctx.beginPath(); ctx.moveTo(sx,sy);
+        ctx.lineTo(sx+d[0]*60 - d[1]*24, sy+d[1]*60 - d[0]*24);
+        ctx.lineTo(sx+d[0]*60 + d[1]*24, sy+d[1]*60 + d[0]*24); ctx.closePath(); ctx.fill(); }
+      // sprite
+      const set = SPRITES[e.sprite] || SPRITES.npc_follower;
+      const pose = (e.state==='pursue'||e.kind==='stalker'||e.kind==='crowder'||e.kind==='commuter') ? 'walk' : 'walk';
+      const fr = set[e.face||'down'][pose][Math.floor(e.walkT||0)%4];
+      blitSprite(fr, e.x, e.y+5, {});
+      if (e.kind==='scooter'||e.kind==='courier'){ rect(sx-8,sy+6,16,3,e.kind==='courier'?B.metalH:B.maroonKiosk||B.rockS); rect(sx-9,sy+8,2,3,B.void_); rect(sx+7,sy+8,2,3,B.void_); }
+      if (e.kind==='dogwalker' && e.dogx!=null){ const dgx=e.dogx-Camera.x+Camera.ox, dgy=e.dogy-Camera.y+Camera.oy;
+        ctx.strokeStyle=B.rockL; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(sx,sy+4); ctx.lineTo(dgx,dgy); ctx.stroke();
+        rect(dgx-3,dgy,6,4,B.rockS); rect(dgx+(e.face==='left'?-4:4),dgy,2,2,B.rockS); }
+      if (e.whistle>0){ rect(sx+6,sy-14,6,6,B.white); ctx.fillStyle=B.void_; ctx.font='6px monospace'; ctx.fillText('♪',sx+7,sy-9); }
+      break; }
+    case 'surge': { if (e.flash && Math.sin(perf.t*10)>0){ rect(sx-8,sy-8,16,16,'rgba(251,185,4,0.25)'); } break; }
+    case 'proj': {
+      const pz = e.z||0;
+      ctx.fillStyle='rgba(4,2,4,0.4)'; ctx.fillRect(sx-3,sy+2,6,2);
+      rect(sx-3, sy-pz, 6, 6, B.lime); rect(sx-1, sy-pz+2, 2, 2, B.void_);
+      break; }
+    case 'pickup': {
+      const bz = Math.sin(e.bob)*2;
+      ctx.fillStyle='rgba(4,2,4,0.4)'; ctx.fillRect(sx-3,sy+3,7,2);
+      rect(sx-4, sy-4+bz, 9, 9, B.lime); rect(sx-2, sy-2+bz, 5, 5, B.void_);
+      rect(sx-1, sy-1+bz, 3, 3, B.lime);
+      break; }
+    case 'throwable': {
+      const k=e.kind;
+      if (k==='crate'){ rect(sx-4,sy-4,9,9,B.lime); rect(sx-2,sy-2,5,5,PALETTE.bg.void_); }
+      else if (k==='bottle'){ rect(sx-1,sy-6,3,8,B.lime); }
+      else if (k==='bin'){ rect(sx-3,sy-5,7,9,B.lime); rect(sx-3,sy-6,7,2,PALETTE.bg.void_); }
+      else { rect(sx-2,sy-6,4,8,B.lime); }   // cone
+      break; }
+    case 'aunties': {
+      for (let i=0;i<3;i++){ const ox=(i-1)*7; const fr=SPRITES.npc_crowder.down.walk[Math.floor((e.walkT||0)+i)%4];
+        blitSprite(fr, e.x+ox, e.y+4, {}); }
+      ctx.fillStyle='rgba(72,204,200,0.12)'; ctx.beginPath(); ctx.arc(sx,sy,20,0,Math.PI*2); ctx.fill();
+      break; }
+  }
+}
+
+
+/* blit a baked 24×32 sprite frame centred on a feet position (world coords) */
+function blitSprite(img, worldX, feetY, opts){
+  if (!img) return;                       // missing frame — skip rather than crash
+  opts = opts || {};
+  const cx = worldX - Camera.x + Camera.ox;
+  const fy = feetY - Camera.y + Camera.oy;
+  // feet shadow (engine-drawn, so sprites don't bake their own)
+  ctx.fillStyle = 'rgba(4,2,4,0.5)';
+  ctx.beginPath(); ctx.ellipse(Math.round(cx), Math.round(fy) - 1, 7, 2.5, 0, 0, Math.PI * 2); ctx.fill();
+  const jx = opts.tremble ? (Math.random() < 0.5 ? -1 : 1) : 0;
+  ctx.drawImage(img, Math.round(cx - 12) + jx, Math.round(fy - 31));
+}
+
+/* Vaishnavi, animated, facial state driven by her crying meter */
+function drawPlayer(){
+  const P = player;
+  const st = faceStateFor(P.meter);
+  let img;
+  if (P.char === 's'){
+    const set = SPRITES.sameer[P.face];
+    img = set[P.pose][P.animFrame % set[P.pose].length];
+  } else {
+    const set = SPRITES.vaishnavi[st][P.face];
+    img = set[P.pose][P.animFrame % set[P.pose].length];
+  }
+  if (P.invuln > 0 && Math.floor(perf.t*30)%2) { /* flicker */ }
+  else blitSprite(img, P.x, P.y + P.fh / 2 - (P.hopZ||0), { tremble: P.char!=='s' && st === 'verge' && P.pose === 'idle' });
+  if (P.carry){
+    const cx = P.x - Camera.x + Camera.ox, cy = P.y - Camera.y + Camera.oy - 34 - (P.hopZ||0);
+    rect(cx-4, cy, 8, 8, PALETTE.bg.lime); rect(cx-2, cy+2, 4, 4, PALETTE.bg.void_);
+  }
+}
+
+/* ============================== HUD ============================== */
+function drawHUD(){
+  const P = PALETTE.bg;
+  ctx.fillStyle = P.white; ctx.font = '7px monospace';
+  ctx.fillText('CHAPTER 1 · THE AVENUE', 6, 10);
+  const ck = World.get(Math.floor(player.x/256), Math.floor(player.y/256));
+  ctx.fillStyle = P.tuft;
+  ctx.fillText('\u2192 ' + (Nav.goal ? Nav.goal.name : '...') + '  ' + Nav.distanceM() + 'm', 6, 19);
+  // meter + safe
+  const mw = 60, fillx = player.meter / 50 * mw;
+  rect(6, 23, mw + 2, 6, P.void_); rect(6, 23, mw + 2, 1, P.white); rect(6, 28, mw + 2, 1, P.white);
+  rect(7, 24, fillx, 4, player.meter >= 42 ? '#4C50E4' : PALETTE.bg.waterD);
+  ctx.fillStyle = player.inSafe ? P.metalH : P.gold;
+  ctx.fillText(`meter ${player.meter|0}` + (player.inSafe ? '  \u25C8' : ''), mw + 12, 29);
+  ctx.fillStyle = P.gold;
+  ctx.fillText(`CP ${Level.reached}/4   ${Difficulty.cur}   route:${Nav.mode}`, 6, 38);
+  ctx.fillText('SPACE hop · E pick/throw · F throw · H horn · TAB map', 6, 47);
+  if (paused){
+    ctx.fillStyle = P.white; ctx.font = 'bold 14px monospace';
+    ctx.fillText('PAUSE', CONFIG.VW/2 - 20, CONFIG.VH/2);
+  }
+}
+
+/* ============================ GAME LOOP ============================ */
+const perf = { t: 0, fps: 60, frames: 0, fpsT: 0 };
+let paused = false, acc = 0, last = performance.now();
+let mode = 'world';                  // Phase 3: boot into the streets to tour the world
+let viewerState = 'calm';            // Vaishnavi state shown in the viewer
+
+/* ===================== SPRITE VIEWER SCREEN ===================== */
+const VIEWER_NPCS = ['npc_catcaller','npc_follower','npc_crowder','npc_filmer','npc_drunk','npc_teen'];
+const NPC_LABEL = { npc_catcaller:'Catcaller', npc_follower:'Follower', npc_crowder:'Crowder',
+  npc_filmer:'Filmer', npc_drunk:'Drunk', npc_teen:'Teen' };
+function animFrameFor(pose){
+  if (pose === 'walk') return Math.floor(perf.t * 8) % 4;
+  if (pose === 'idle') return Math.floor(perf.t * 1.6) % 2;
+  return Math.floor(perf.t * 4) % 2;
+}
+function blitAt(img, x, y, sc){
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(img, 0, 0, _SF.W, _SF.H, x, y, _SF.W * sc, _SF.H * sc);
+}
+function drawViewer(){
+  const B = PALETTE.bg;
+  rect(0, 0, CONFIG.VW, CONFIG.VH, '#101018');
+  ctx.fillStyle = B.gold; ctx.font = 'bold 9px monospace';
+  ctx.fillText('SPRITE VIEWER', 6, 10);
+  ctx.fillStyle = B.metalH; ctx.font = '6px monospace';
+  ctx.fillText('[V] enter world  [1-4] state  walk cycle × 4 facings', 6, 18);
+
+  const facings = ['down','up','right','left'];
+  const wf = Math.floor(perf.t * 8) % 4;
+
+  // --- Vaishnavi hero row (current state) ---
+  ctx.fillStyle = B.white; ctx.font = '7px monospace';
+  ctx.fillText('VAISHNAVI · ' + viewerState.toUpperCase(), 6, 32);
+  facings.forEach((fc, i) => {
+    const img = SPRITES.vaishnavi[viewerState][fc].walk[wf];
+    const x = 8 + i * 40, y = 34;
+    rect(x - 1, y - 1, _SF.W + 2, _SF.H + 2, '#08080c');
+    blitAt(img, x, y, 1);
+    ctx.fillStyle = B.metal; ctx.font = '6px monospace';
+    ctx.fillText(fc, x, y + _SF.H + 7);
+  });
+  // state chips
+  ['calm','uneasy','worried','verge'].forEach((s, i) => {
+    const x = 172, y = 30 + i * 12;
+    ctx.fillStyle = s === viewerState ? B.gold : B.metal;
+    ctx.font = '7px monospace';
+    ctx.fillText((i + 1) + ' ' + s, x, y);
+    const big = SPRITES.vaishnavi[s].down.idle[animFrameFor('idle')];
+    blitAt(big, x + 44, y - 8, 0.42);
+  });
+
+  // --- Sameer row ---
+  ctx.fillStyle = B.white; ctx.font = '7px monospace';
+  ctx.fillText('SAMEER', 6, 84);
+  facings.forEach((fc, i) => {
+    const img = SPRITES.sameer[fc].walk[wf];
+    const x = 8 + i * 40, y = 86;
+    rect(x - 1, y - 1, _SF.W + 2, _SF.H + 2, '#08080c');
+    blitAt(img, x, y, 1);
+    ctx.fillStyle = B.metal; ctx.font = '6px monospace';
+    ctx.fillText(fc, x, y + _SF.H + 7);
+  });
+  // Sameer action (punch) preview
+  ctx.fillStyle = B.metalH; ctx.font = '6px monospace';
+  ctx.fillText('action:', 176, 92);
+  blitAt(SPRITES.sameer.right.action[Math.floor(perf.t * 5) % 2], 176, 96, 1);
+  blitAt(SPRITES.sameer.down.action[Math.floor(perf.t * 5) % 2], 204, 96, 1);
+
+  // --- NPC variants row (walking down) ---
+  ctx.fillStyle = B.white; ctx.font = '7px monospace';
+  ctx.fillText('NPC VARIANTS (colour-swap rig)', 6, 142);
+  VIEWER_NPCS.forEach((name, i) => {
+    const img = SPRITES[name].down.walk[wf];
+    const x = 6 + i * 40, y = 146;
+    rect(x - 1, y - 1, _SF.W + 2, _SF.H + 2, '#08080c');
+    blitAt(img, x, y, 1);
+    ctx.fillStyle = B.metal; ctx.font = '6px monospace';
+    ctx.fillText(NPC_LABEL[name], x, y + _SF.H + 7);
+  });
+
+  // --- animation legend: Vaishnavi idle/walk/action, scaled ---
+  ctx.fillStyle = B.white; ctx.font = '7px monospace';
+  ctx.fillText('POSES', 6, 196);
+  const poses = [['idle', SPRITES.vaishnavi.calm.right.idle[animFrameFor('idle')]],
+                 ['walk', SPRITES.vaishnavi.calm.right.walk[animFrameFor('walk')]],
+                 ['action', SPRITES.vaishnavi.calm.right.action[animFrameFor('action')]]];
+  poses.forEach((p, i) => {
+    const x = 8 + i * 46, y = 200;
+    rect(x - 1, y - 1, _SF.W + 2, _SF.H + 2, '#08080c');
+    blitAt(p[1], x, y, 1);
+    ctx.fillStyle = B.gold; ctx.font = '6px monospace';
+    ctx.fillText(p[0], x, y + _SF.H + 6);
+  });
+}
+
+function step(dt){
+  World.stream(Camera.x, Camera.y);
+  Chapter.update(dt);
+  // restart from checkpoint on R after a fail
+  if (Chapter.state === 'failed' && Input.justPressed('retry')) Chapter.restart();
+  if (Chapter.state === 'play'){
+    updatePlayer(dt);
+    Dyn.update(dt);
+    updateFx(dt);
+    if (typeof Escort !== 'undefined') Escort.update(dt);
+    player.inSafe = !!World.pointInSafe(player.x, player.y);
+    Meter.decay(dt);
+  } else {
+    Dyn.update(dt);                         // world keeps moving during cry/fail/win
+  }
+  // popups
+  for (const p of Popups){ p.y -= 14 * dt; p.t -= dt; }
+  for (let i = Popups.length - 1; i >= 0; i--) if (Popups[i].t <= 0) Popups.splice(i, 1);
+  // particles
+  for (const q of Particles){ q.x += q.vx*dt; q.y += q.vy*dt; q.vy += 220*dt; q.t -= dt; }
+  for (let i = Particles.length - 1; i >= 0; i--) if (Particles[i].t <= 0) Particles.splice(i, 1);
+  if (Weather.rain) Weather.update(dt);
+  Camera.update(dt);
+}
+function render(){
+  rect(0, 0, CONFIG.VW, CONFIG.VH, PALETTE.bg.void_);
+  drawTiles();
+  drawSafeZones();
+  drawRouteLine();
+  for (const d of gatherDrawables()) d.draw();
+  if (Weather.rain) Weather.draw();
+  drawPopups();
+  drawBubbles();
+  drawLandmarkAnchors();
+  drawCompass();
+  drawScooterWarnings();
+  drawParticles();
+  if (Nav.fullMap) drawMinimap(true); else drawMinimap(false);
+  drawItemHUD();
+  if (Chapter.smsT > 0) drawSameerSMS();
+  if (Level.cpFlash > 0){
+    ctx.fillStyle = PALETTE.bg.metalH; ctx.font = 'bold 12px monospace';
+    ctx.fillText('CHECKPOINT', CONFIG.VW/2 - 34, 60);
+  }
+  drawHUD();
+  if (Chapter.state !== 'play') drawChapterOverlay();
+}
+function drawParticles(){
+  for (const q of Particles){ ctx.globalAlpha = Math.min(1, q.t*3);
+    rect(q.x-Camera.x+Camera.ox, q.y-Camera.y+Camera.oy, 2, 2, q.c); ctx.globalAlpha=1; }
+}
+function drawScooterWarnings(){
+  const B = PALETTE.bg;
+  for (const e of Dyn.list){ if (!(e.kind==='scooter'||e.kind==='courier') || !e.warn) continue;
+    const dir = e.vx>0?1:-1;
+    const ax = dir>0 ? CONFIG.VW-14 : 10, ay = e.y - Camera.y + Camera.oy;
+    if (ay<10||ay>CONFIG.VH-10) continue;
+    if (Math.sin(perf.t*14)>0){ ctx.fillStyle=B.gold;
+      ctx.beginPath(); ctx.moveTo(ax+dir*5,ay); ctx.lineTo(ax-dir*4,ay-5); ctx.lineTo(ax-dir*4,ay+5); ctx.closePath(); ctx.fill(); } }
+}
+function drawItemHUD(){
+  const B = PALETTE.bg; let x = 6, y = 54;
+  const items = [];
+  if (player.fx.headphones>0) items.push(['HP', player.fx.headphones]);
+  if (player.fx.scarf>0) items.push(['SC', player.fx.scarf]);
+  if (player.fx.coffee>0) items.push(['CF', player.fx.coffee]);
+  if (player.fx.umbrella) items.push(['UM', null]);
+  if (player.fx.horn>0) items.push(['HORN x'+player.fx.horn, null]);
+  ctx.font = '6px monospace';
+  for (const [lbl, t] of items){
+    rect(x, y, 22, 8, B.void_); ctx.fillStyle=B.lime; ctx.fillText(lbl, x+1, y+6);
+    if (t!=null){ ctx.fillStyle=B.gold; ctx.fillText(Math.ceil(t)+'', x+15, y+6); }
+    x += 26;
+  }
+}
+function drawSameerSMS(){
+  const B = PALETTE.bg;
+  const w = 168, x = (CONFIG.VW-w)/2, y = CONFIG.VH-30;
+  ctx.globalAlpha = Math.min(1, Chapter.smsT);
+  rect(x-1, y-1, w+2, 16, B.metalH); rect(x, y, w, 14, B.void_);
+  ctx.fillStyle=B.white; ctx.font='6px monospace'; ctx.fillText(Chapter.sms||'', x+4, y+9);
+  ctx.globalAlpha = 1;
+}
+function drawChapterOverlay(){
+  const B = PALETTE.bg;
+  if (Chapter.state === 'crying' || Chapter.state === 'failed'){
+    // palette collapse to black/white/blue
+    ctx.fillStyle = 'rgba(0,0,60,0.35)'; ctx.fillRect(0,0,CONFIG.VW,CONFIG.VH);
+    ctx.fillStyle = B.white; ctx.font = 'bold 16px monospace';
+    ctx.fillText('SHE CRIED', CONFIG.VW/2-52, CONFIG.VH/2-6);
+    if (Chapter.state === 'failed'){
+      ctx.fillStyle = B.waterH; ctx.font = '8px monospace';
+      ctx.fillText('press R to restart from checkpoint', CONFIG.VW/2-84, CONFIG.VH/2+12);
+    }
+  } else if (Chapter.state === 'won'){
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0,0,CONFIG.VW,CONFIG.VH);
+    ctx.fillStyle = B.lime; ctx.font = 'bold 14px monospace';
+    ctx.fillText('GARE DE SAINT-DENIS !', CONFIG.VW/2-78, CONFIG.VH/2-4);
+    ctx.fillStyle = B.gold; ctx.font = '8px monospace';
+    ctx.fillText('Chapter 1 complete — she made it.', CONFIG.VW/2-96, CONFIG.VH/2+12);
+  }
+}
+function drawPopups(){
+  for (const p of Popups){
+    ctx.globalAlpha = Math.min(1, p.t * 2);
+    ctx.fillStyle = p.c; ctx.font = 'bold 8px monospace';
+    ctx.fillText(p.txt, p.x - Camera.x + Camera.ox - 4, p.y - Camera.y + Camera.oy);
+    ctx.globalAlpha = 1;
+  }
+}
+
+/* NES speech bubbles for NPC catcalls — white box, black text, little tail */
+function drawBubbles(){
+  const B = PALETTE.bg;
+  ctx.font = '6px monospace';
+  for (const e of Dyn.list){
+    if (!e.say || e.sayT <= 0) continue;
+    const w = ctx.measureText(e.say).width + 6;
+    let bx = Math.round(e.x - Camera.x + Camera.ox - w/2);
+    let by = Math.round(e.y - Camera.y + Camera.oy - 30);
+    bx = Math.max(2, Math.min(CONFIG.VW - w - 2, bx));
+    by = Math.max(2, by);
+    ctx.globalAlpha = Math.min(1, e.sayT * 1.5);
+    // box + outline
+    rect(bx-1, by-1, w+2, 12, B.void_);
+    rect(bx, by, w, 10, B.white);
+    // tail toward the NPC
+    const tailX = Math.max(bx+2, Math.min(bx+w-4, Math.round(e.x - Camera.x + Camera.ox) - 1));
+    rect(tailX, by+10, 3, 2, B.white); rect(tailX+1, by+12, 1, 1, B.white);
+    rect(tailX-1, by+10, 5, 1, B.void_); rect(tailX, by+12, 3, 1, B.void_);
+    // text
+    ctx.fillStyle = B.void_;
+    ctx.fillText(e.say, bx + 3, by + 7);
+    ctx.globalAlpha = 1;
+  }
+}
+
+/* ---- simple rain weather (used fully in Ch.4; toggle with L for preview) ---- */
+const Weather = {
+  rain: false, drops: [],
+  init(){ this.drops = []; for (let i=0;i<80;i++) this.drops.push({ x:Math.random()*CONFIG.VW, y:Math.random()*CONFIG.VH, s:120+Math.random()*80 }); },
+  update(dt){ for (const d of this.drops){ d.y += d.s*dt; d.x += 20*dt; if (d.y>CONFIG.VH){ d.y=-4; d.x=Math.random()*CONFIG.VW; } if (d.x>CONFIG.VW) d.x=0; } },
+  draw(){ ctx.fillStyle = PALETTE.bg.waterH;
+    for (const d of this.drops) ctx.fillRect(d.x|0, d.y|0, 1, 3);
+    ctx.fillStyle = 'rgba(0,0,168,0.10)'; ctx.fillRect(0,0,CONFIG.VW,CONFIG.VH); },
+};
+Weather.init();
+
+/* ===================== STORY SCREENS (the gift) ===================== */
+function softStars(){
+  for (let i=0;i<48;i++){ const x=(i*89)%CONFIG.VW, y=(i*53)%140;
+    rect(x, y, 1, 1, i%3?PALETTE.bg.white:PALETTE.bg.metal); }
+}
+function heart(cx, cy, s, col){
+  rect(cx-2*s, cy-1*s, 2*s, 2*s, col); rect(cx, cy-1*s, 2*s, 2*s, col);
+  rect(cx-2*s, cy, 4*s, s, col); rect(cx-1*s, cy+s, 2*s, s, col); rect(cx, cy+2*s, 0, 0, col);
+  rect(cx-s, cy+s, 2*s, s, col);
+}
+function drawTitle(){
+  const B = PALETTE.bg;
+  rect(0,0,CONFIG.VW,CONFIG.VH,B.void_); softStars();
+  ctx.textAlign='center';
+  ctx.fillStyle=B.gold; ctx.font='bold 15px monospace';
+  ctx.fillText('NOTRE HISTOIRE', CONFIG.VW/2, 46);
+  ctx.fillStyle=B.pink||'#FC74B4'; ctx.font='7px monospace';
+  ctx.fillText('Sameer  \u2665  Vaishnavi', CONFIG.VW/2, 62);
+  ctx.fillStyle=B.metalH; ctx.font='6px monospace';
+  ctx.fillText('the night it all began', CONFIG.VW/2, 74);
+  // the two of them, side by side
+  const t=perf.t;
+  blitSprite(SPRITES.vaishnavi.calm.right.idle[Math.floor(t*1.6)%2], CONFIG.VW/2-14, 150, {});
+  blitSprite(SPRITES.sameer.left.idle[Math.floor(t*1.6)%2], CONFIG.VW/2+14, 150, {});
+  // floating hearts
+  for (let i=0;i<5;i++){ const hx=CONFIG.VW/2 + Math.sin(t*1.2+i*1.7)*40; const hy=120 - ((t*14+i*30)%70);
+    heart(hx, hy, 1, i%2?B.pink||'#FC74B4':B.gold); }
+  rect(0,168,CONFIG.VW,4,B.green); rect(0,172,CONFIG.VW,28,B.brownD);
+  if (Math.sin(t*4)>0){ ctx.fillStyle=B.white; ctx.font='bold 9px monospace';
+    ctx.fillText('PRESS / TAP to begin', CONFIG.VW/2, 210); }
+  ctx.fillStyle=B.brown; ctx.font='6px monospace';
+  ctx.fillText('Happy anniversary, my love \u2665', CONFIG.VW/2, 230);
+  ctx.textAlign='left';
+}
+function drawCard(){
+  const B = PALETTE.bg; const c = Flow.chapter();
+  rect(0,0,CONFIG.VW,CONFIG.VH,B.void_); softStars();
+  ctx.textAlign='center';
+  ctx.fillStyle=B.gold; ctx.font='6px monospace';
+  ctx.fillText('CHAPTER '+c.id, CONFIG.VW/2, 40);
+  ctx.fillStyle=B.white; ctx.font='bold 12px monospace';
+  ctx.fillText(c.title, CONFIG.VW/2, 56);
+  ctx.fillStyle=B.metalH; ctx.font='6px monospace';
+  ctx.fillText(c.sub, CONFIG.VW/2, 68);
+  ctx.fillStyle=B.pink||'#FC74B4'; ctx.font='7px monospace';
+  const lines = c.card, shown = Math.min(lines.length, Math.floor(Flow.cardT*2));
+  for (let i=0;i<shown;i++) ctx.fillText(lines[i], CONFIG.VW/2, 96 + i*13);
+  if (Flow.cardT > 0.4 && Math.sin(perf.t*4)>0){ ctx.fillStyle=B.gold; ctx.font='7px monospace';
+    ctx.fillText('\u25B6 PRESS / TAP', CONFIG.VW/2, 212); }
+  ctx.textAlign='left';
+}
+function drawConcert(){
+  const B = PALETTE.bg; const t=perf.t;
+  rect(0,0,CONFIG.VW,CONFIG.VH,B.void_);
+  // sweeping stage lights
+  for (let i=0;i<5;i++){ ctx.globalAlpha=0.12; ctx.fillStyle=i%2?'#8A5CF5':B.blue||'#047AFC';
+    ctx.save(); ctx.translate(40+i*44, 24); ctx.rotate(Math.sin(t*1.3+i)*0.5); ctx.fillRect(-6,0,12,150); ctx.restore(); ctx.globalAlpha=1; }
+  // stage + "THE SEVEN" (original stand-in, no real group)
+  rect(20,26,CONFIG.VW-40,44,B.brownD); rect(24,30,CONFIG.VW-48,36,B.void_);
+  for (let i=0;i<7;i++){ const bx=42+i*24, by=40+Math.sin(t*6+i)*3;
+    rect(bx,by+6,8,12,['#FCFCFC','#8A5CF5','#BBBDBB','#FC74B4','#047AFC','#FBB904','#B8E023'][i]);
+    rect(bx+1,by,6,7,'#D89C28'); rect(bx+1,by-1,6,3,'#000'); }
+  ctx.textAlign='center'; ctx.fillStyle='#8A5CF5'; ctx.font='bold 8px monospace';
+  ctx.fillText('THE SEVEN  \u2665  LIVE', CONFIG.VW/2, 22);
+  // crowd + lightsticks
+  for (let i=0;i<28;i++){ const bx=i*10, by=120+Math.sin(t*5+i)*3;
+    rect(bx,by,7,22,B.brownD); rect(bx+2,by-4,2,5,'#8A5CF5'); }
+  // floor
+  rect(0,150,CONFIG.VW,90,B.brownD);
+  // the two of them dancing near the barrier
+  blitSprite(SPRITES.vaishnavi.calm.up.walk[Math.floor(t*8)%4], CONFIG.VW/2-8, 172, {});
+  blitSprite(SPRITES.sameer.up.walk[Math.floor(t*8+2)%4], CONFIG.VW/2+10, 172, {});
+  // hearts over them
+  for (let i=0;i<6;i++){ heart(CONFIG.VW/2 + Math.sin(t*1.5+i*1.4)*46, 150-((t*16+i*22)%60), 1, i%2?'#FC74B4':B.gold); }
+  // joy meter
+  ctx.fillStyle=B.white; ctx.font='6px monospace'; ctx.textAlign='left';
+  rect(8,8,110,8,B.void_); rect(8,8,110,1,B.white); rect(8,15,110,1,B.white);
+  rect(9,9,Flow.joy/100*108,6,'#FC74B4');
+  ctx.fillText('JOY', 12, 14);
+  ctx.textAlign='center'; ctx.fillStyle=B.gold; ctx.font='7px monospace';
+  ctx.fillText('enjoy the show\u2026  '+Math.ceil(Flow.concertT)+'s', CONFIG.VW/2, 232);
+  ctx.textAlign='left';
+}
+function drawDialogue(){
+  const B = PALETTE.bg;
+  render();                                  // keep the street behind
+  ctx.fillStyle='rgba(4,2,4,0.5)'; ctx.fillRect(0,0,CONFIG.VW,CONFIG.VH);
+  // portraits
+  blitSprite(SPRITES.sameer.right.idle[0], 40, 150, {});
+  blitSprite(SPRITES.vaishnavi.calm.left.idle[0], CONFIG.VW-40, 150, {});
+  ctx.textAlign='center';
+  if (!Flow.dlgAsk){
+    const d = HOME_LINES[Flow.dlgIdx];
+    // Sameer's line
+    boxText(d.line.split('\n'), 30, 70, CONFIG.VW-60, '#047AFC');
+    // choices (buttons via sendPrompt-like: we handle keys 1/2)
+    ctx.fillStyle=B.white; ctx.font='6px monospace';
+    drawChoice(1, d.warm, 176); drawChoice(2, d.cold, 196);
+    ctx.fillStyle=B.gold; ctx.font='6px monospace'; ctx.fillText('press 1/2 or tap your choice', CONFIG.VW/2, 216);
+  } else {
+    boxText(['They reach her mum\u2019s door.','His heart is pounding. He looks at her,','then at his shoes, then back at her\u2014','','"\u2026 Could I please come in','for a glass of water?" \uD83D\uDCA7'], 24, 54, CONFIG.VW-48, B.metalH);
+    ctx.fillStyle=B.white; ctx.font='6px monospace';
+    drawChoice(1, 'Yes\u2026 come in. \u2665', 190); drawChoice(2, 'Maybe another time\u2026', 208);
+  }
+  ctx.textAlign='left';
+}
+function drawChoice(n, txt, y){ const B=PALETTE.bg;
+  ctx.fillStyle=B.void_; ctx.fillRect(28, y-8, CONFIG.VW-56, 12);
+  ctx.fillStyle=B.pink||'#FC74B4'; ctx.fillRect(28, y-8, 2, 12);
+  ctx.fillStyle=B.white; ctx.textAlign='left'; ctx.font='6px monospace';
+  ctx.fillText(n+'.  '+txt, 34, y); ctx.textAlign='center';
+}
+function boxText(lines, x, y, w, col){ const B=PALETTE.bg;
+  ctx.fillStyle=B.void_; ctx.fillRect(x-2,y-2,w+4,lines.length*12+6);
+  ctx.strokeStyle=col; ctx.lineWidth=1; ctx.strokeRect(x-2,y-2,w+4,lines.length*12+6);
+  ctx.fillStyle=col; ctx.font='7px monospace';
+  for (let i=0;i<lines.length;i++) ctx.fillText(lines[i], x+w/2, y+9+i*12);
+}
+/* the letter that reveals at the end — Sameer's words to Vaishnavi */
+const LETTER = [
+  { t:'Vaishnavi,', c:'gold', b:true },
+  { t:'', },
+  { t:'I didn\u2019t just meet a girl that night', c:'white' },
+  { t:'at Gare de Saint-Denis.', c:'white' },
+  { t:'', },
+  { t:'I found my best friend.', c:'pink', b:true },
+  { t:'I found my partner.', c:'pink', b:true },
+  { t:'', },
+  { t:'Thank you for supporting me', c:'white' },
+  { t:'through everything \u2014 for staying,', c:'white' },
+  { t:'for believing, for holding my hand.', c:'white' },
+  { t:'', },
+  { t:'You are my home.', c:'pink', b:true },
+  { t:'', },
+  { t:'Happy anniversary, my love.', c:'gold' },
+  { t:'\u2014 forever yours, Sameer \u2665', c:'gold', b:true },
+];
+function drawEnding(){
+  const B = PALETTE.bg; const t=perf.t;
+  rect(0,0,CONFIG.VW,CONFIG.VH,B.void_); softStars();
+  ctx.textAlign='center';
+  const happy = Flow.waterYes !== false;
+  if (happy){
+    if (Flow.endStart === undefined) Flow.endStart = t;
+    const te = t - Flow.endStart;
+    // floating hearts throughout
+    for (let i=0;i<12;i++){ heart(CONFIG.VW/2 + Math.sin(t*1.0+i*1.25)*84, 210-((t*10+i*20)%210), 1, i%2?'#FC74B4':B.gold); }
+    // pinned header
+    ctx.fillStyle=B.gold; ctx.font='bold 11px monospace';
+    ctx.fillText('\u2665  "Yes. Come in."  \u2665', CONFIG.VW/2, 20);
+    // the two of them, together, at the very bottom
+    blitSprite(SPRITES.sameer.up.idle[Math.floor(t*1.6)%2], CONFIG.VW/2-9, 236, {});
+    blitSprite(SPRITES.vaishnavi.calm.up.idle[Math.floor(t*1.6)%2], CONFIG.VW/2+9, 236, {});
+    // the letter, revealing one line every 0.7s
+    const shown = Math.min(LETTER.length, Math.floor(te / 0.7));
+    const lineH = 12, top = 40;
+    for (let i=0;i<shown;i++){
+      const L = LETTER[i]; if (!L.t){ continue; }
+      const col = L.c==='gold'?B.gold : L.c==='pink'?(B.pink||'#FC74B4') : B.white;
+      ctx.fillStyle = col; ctx.font = (L.b?'bold ':'') + '7px monospace';
+      // gentle fade-in on the newest line
+      const age = te - i*0.7; ctx.globalAlpha = Math.max(0, Math.min(1, age*2.5));
+      ctx.fillText(L.t, CONFIG.VW/2, top + i*lineH);
+      ctx.globalAlpha = 1;
+    }
+    if (shown >= LETTER.length && Math.sin(t*3)>0){
+      ctx.fillStyle=B.metalH; ctx.font='6px monospace';
+      ctx.fillText('\u2665', CONFIG.VW/2, top + LETTER.length*lineH + 6);
+    }
+  } else {
+    blitSprite(SPRITES.sameer.down.idle[0], CONFIG.VW/2, 150, {});
+    ctx.fillStyle=B.blue||'#047AFC'; ctx.font='bold 11px monospace';
+    ctx.fillText('"Goodnight, Sameer."', CONFIG.VW/2, 60);
+    ctx.fillStyle=B.metalH; ctx.font='6px monospace';
+    ctx.fillText('He walks home alone\u2026 but he\u2019s smiling.', CONFIG.VW/2, 80);
+    ctx.fillText('(press R \u2014 or tap \u2014 to relive that night)', CONFIG.VW/2, 210);
+  }
+  ctx.textAlign='left';
+}
+
+function frame(now){
+  const raw = Math.min(0.1, (now - last) / 1000); last = now;
+  perf.t += raw;                     // viewer animates off wall-clock
+  perf.frames++; perf.fpsT += raw;
+  if (perf.fpsT >= 0.5){ perf.fps = perf.frames / perf.fpsT; perf.frames = 0; perf.fpsT = 0; }
+
+  const advance = Input.justPressed('confirm') || Input.justPressed('hop');
+  Flow.update(raw);
+
+  if (Flow.state === 'title'){ if (advance) Flow.advanceKey(); drawTitle(); }
+  else if (Flow.state === 'card'){ if (advance) Flow.advanceKey(); drawCard(); }
+  else if (Flow.state === 'concert'){
+    acc += raw; while (acc >= CONFIG.STEP){ step(CONFIG.STEP); acc -= CONFIG.STEP; }
+    drawConcert();
+  }
+  else if (Flow.state === 'dialogue'){
+    if (Input.justPressed('st1')) { if (Flow.dlgAsk) flowWater(true); else flowPick(true); }
+    if (Input.justPressed('st2')) { if (Flow.dlgAsk) flowWater(false); else flowPick(false); }
+    drawDialogue();
+  }
+  else if (Flow.state === 'ending'){
+    if (Input.justPressed('retry')){ Flow.idx=0; Flow.affinity=0; Flow.waterYes=undefined; Flow.start(); }
+    drawEnding();
+  }
+  else {
+    if (Input.justPressed('tab')){ if (Input.held('run')) Nav.fullMap = !Nav.fullMap; else Nav.cycleMode(); }
+    acc += raw; while (acc >= CONFIG.STEP){ step(CONFIG.STEP); acc -= CONFIG.STEP; }
+    render();
+    if (Flow.fade > 0){ ctx.fillStyle = `rgba(4,2,4,${Flow.fade})`; ctx.fillRect(0,0,CONFIG.VW,CONFIG.VH); }
+  }
+  Input.endFrame();
+  requestAnimationFrame(frame);
+}
+
+
+/* =====================================================================
+   PHASE 5 — CHAPTER 1  ("L'AVENUE")
+   crying meter (+5 touch / +1 talk, cooldowns, decay, cry@50 → fail) ·
+   the hop (i-frames) · throwables · 6 pickups · allies ·
+   14 threat archetypes, each with a telegraph and a counter ·
+   win on reaching the goal · restart from last checkpoint on fail
+   ===================================================================== */
+
+/* -------- player combat/verb state (extends the existing player) -------- */
+Object.assign(player, {
+  invuln: 0,                       // hop i-frames
+  hopT: 0, hopZ: 0,                // hop arc
+  carry: null,                     // held throwable kind
+  fx: { headphones:0, scarf:0, umbrella:false, coffee:0, horn:0 },
+  smsT: 90,                        // Sameer text timer
+});
+
+/* --------------------------- CRYING METER --------------------------- */
+const Meter = {
+  add(amt, x, y, isTalk){
+    if (Chapter.state !== 'play') return;
+    if (isTalk && player.fx.headphones > 0) return;              // headphones: talk immune
+    if (!isTalk && player.invuln > 0) return;                    // hop i-frames dodge contact
+    if (!isTalk && player.fx.umbrella){ player.fx.umbrella = false;  // umbrella blocks one hit
+      plusText(x, y-16, 'BLOCK', PALETTE.bg.metalH); Audio.blip(300,0.08); return; }
+    const soft = (typeof STORY_MODE!=='undefined' && STORY_MODE) ? 0.55 : 1;   // gentle for the gift
+    const v = amt * Difficulty.mul('meterMul') * soft;
+    player.meter = Math.min(50, player.meter + v);
+    plusText(x, y-14, '+'+Math.round(v), isTalk ? PALETTE.bg.gold : '#E43B44');
+    Camera.addTrauma(isTalk ? 0.06 : 0.16);
+    Audio.blip(isTalk ? 520 : 220, 0.05);
+    if (player.meter >= 50) Chapter.cry();
+  },
+  drain(amt, x, y){ player.meter = Math.max(0, player.meter - amt);
+    plusText(x, y-16, '-'+amt, PALETTE.bg.metalH); },
+  decay(dt){
+    if (Chapter.state !== 'play') return;
+    const inSafe = player.inSafe || player.nearAunties;
+    // no threat within 40px?  → open-space decay
+    let near = false;
+    for (const e of Dyn.list) if (e.threat && Math.hypot(e.x-player.x, e.y-player.y) < 40){ near = true; break; }
+    let rate = inSafe ? (1/0.7) : (near ? 0 : 1/2);
+    rate *= Difficulty.mul('decayMul');
+    if (typeof STORY_MODE!=='undefined' && STORY_MODE) rate = inSafe ? (1/0.5) : (near ? 0.3 : 1/1.3);
+    if (rate > 0) player.meter = Math.max(0, player.meter - rate*dt);
+  },
+};
+
+/* ------------------------- CHAPTER STATE MACHINE ------------------------- */
+const Chapter = {
+  state: 'play',                   // play | crying | failed | won
+  cryT: 0, wonT: 0,
+  cry(){
+    if (this.state !== 'play') return;
+    this.state = 'crying'; this.cryT = 1.6;
+    Camera.addTrauma(1);
+    Audio.cry();
+  },
+  win(){
+    if (this.state !== 'play') return;
+    if (typeof Flow !== 'undefined' && STORY_MODE){ this.state = 'done'; Flow.onGoalReached(); return; }
+    this.state = 'won'; this.wonT = 0;
+    Audio.win();
+    Save.save({ checkpoint: Level.checkpoints.length });
+  },
+  update(dt){
+    if (this.state === 'crying'){
+      this.cryT -= dt;
+      if (this.cryT <= 0){ this.state = 'failed'; }
+    } else if (this.state === 'won'){ this.wonT += dt; }
+    else if (this.state === 'play'){
+      if (Level.reachedGoal()) this.win();
+    }
+  },
+  restart(){                        // from last checkpoint
+    Level.respawnAtCheckpoint();
+    player.invuln = 0; player.carry = null; player.hopT = 0; player.hopZ = 0;
+    player.fx = { headphones:0, scarf:0, umbrella:false, coffee:0, horn:0 };
+    // clear pursuers near the checkpoint
+    Dyn.list = Dyn.list.filter(e => !e.threat || Math.hypot(e.x-player.x, e.y-player.y) > 260);
+    this.state = 'play';
+  },
+};
+
+/* ------------------------------ THE HOP ------------------------------ */
+function startHop(){
+  if (player.hopT > 0 || Chapter.state !== 'play') return;
+  player.hopT = 0.42; player.invuln = 0.16;    // ~8–10 frames of i-frames
+  Audio.blip(660, 0.08);
+}
+function updateHop(dt){
+  if (player.hopT > 0){
+    player.hopT -= dt;
+    const p = 1 - (player.hopT / 0.42);        // 0→1
+    player.hopZ = Math.sin(p * Math.PI) * 10;  // parabola height
+  } else player.hopZ = 0;
+  if (player.invuln > 0) player.invuln -= dt;
+}
+
+/* ---------------------- THROWABLES (pick up / throw) ---------------------- */
+const THROW_KINDS = ['crate','bottle','bin','cone','football','baguette'];
+function tryPickup(){
+  if (player.carry){ throwCarried(); return; }
+  // pickup item first (headphones etc.), else a throwable, else pet a cat
+  let best=null, bd=22;
+  for (const e of Dyn.list){
+    if (e.type==='pickup' || e.type==='throwable'){
+      const d = Math.hypot(e.x-player.x, e.y-player.y);
+      if (d < bd){ bd=d; best=e; }
+    }
+  }
+  if (best){
+    if (best.type==='pickup'){ collectPickup(best); }
+    else { player.carry = best.kind; best.dead = true; Audio.blip(700,0.05); }
+    return;
+  }
+  if (!Dyn.tryPetCat()) player.action = 0.3;   // fallback: pet cat / small action
+}
+function throwCarried(){
+  const d = { down:[0,1], up:[0,-1], left:[-1,0], right:[1,0] }[player.face];
+  Dyn.add({ type:'proj', threat:false, home:'_', x:player.x + d[0]*8, y:player.y + d[1]*4 - 12,
+    z:12, vz:26, vx:d[0]*150, vy:d[1]*150, kind:player.carry, life:2 });
+  player.carry = null; player.action = 0.3; Audio.blip(440,0.06);
+}
+
+/* ------------------------------- PICKUPS ------------------------------- */
+const PICKUPS = {
+  headphones:{ label:'HEADPHONES', dur:25 }, scarf:{ label:'DUPATTA', dur:30 },
+  umbrella:{ label:'UMBRELLA' }, coffee:{ label:'COFFEE', dur:20 },
+  samosa:{ label:'SAMOSA' }, horn:{ label:'HORN' },
+};
+function collectPickup(e){
+  e.dead = true; Audio.blip(880,0.1);
+  const k = e.power;
+  if (k==='headphones') player.fx.headphones = 25;
+  else if (k==='scarf') player.fx.scarf = 30;
+  else if (k==='umbrella') player.fx.umbrella = true;
+  else if (k==='coffee') player.fx.coffee = 20;
+  else if (k==='samosa') Meter.drain(10, player.x, player.y);
+  else if (k==='horn') player.fx.horn++;
+  plusText(player.x, player.y-22, PICKUPS[k].label, PALETTE.bg.lime);
+}
+function useHorn(){
+  if (player.fx.horn<=0) return;
+  player.fx.horn--; Audio.blip(180,0.2); Camera.addTrauma(0.3);
+  for (const e of Dyn.list) if (e.threat){
+    const dx=e.x-player.x, dy=e.y-player.y, d=Math.hypot(dx,dy);
+    if (d < 80 && d>0){ e.scatter = 0.9; e.svx = dx/d*160; e.svy = dy/d*160; if(e.state)e.state='recover', e.recover=1.2; }
+  }
+  plusText(player.x, player.y-22, 'HONK!', PALETTE.bg.gold);
+}
+function updateFx(dt){
+  for (const k of ['headphones','scarf','coffee']) if (player.fx[k]>0) player.fx[k]-=dt;
+  // Sameer's texts (Ch.1 flavour): every 90s, a sweet message, −3 meter
+  player.smsT -= dt;
+  if (player.smsT <= 0){ player.smsT = 90;
+    Chapter.sms = SAMEER_SMS[(Math.random()*SAMEER_SMS.length)|0]; Chapter.smsT = 5;
+    Meter.drain(3, player.x, player.y); Audio.blip(990,0.08); }
+  if (Chapter.smsT>0) Chapter.smsT-=dt;
+}
+const SAMEER_SMS = [
+  'Sameer: where are you? on my way 🏃', 'Sameer: take care of yourself ❤',
+  'Sameer: almost there, hang on!', 'Sameer: saved you a coffee ☕',
+  'Sameer: don\u2019t worry, I\u2019ve got the creeps 😤', 'Sameer: 2 mins and I\u2019m there',
+];
+
+/* ============================ THREAT SYSTEM ============================ */
+/* helpers */
+function los(ax,ay,bx,by){ return Pathfinder.clearLine({x:ax,y:ay},{x:bx,y:by}); }
+function detRange(base){ return base * (player.fx.scarf>0 ? 0.5 : 1); }
+function moveT(e, tx, ty, spd, dt){
+  const dx=tx-e.x, dy=ty-e.y, d=Math.hypot(dx,dy)||1;
+  const nx=e.x+dx/d*spd*dt, ny=e.y+dy/d*spd*dt;
+  const b={x:nx-6,y:ny-5,fw:12,fh:10,vx:0,vy:0};
+  Collision.move(b, nx-e.x, ny-e.y);
+  e.x=b.x+6; e.y=b.y+5;
+  e.face = Math.abs(dx)>Math.abs(dy) ? (dx>0?'right':'left') : (dy>0?'down':'up');
+  e.walkT += dt*7;
+}
+function separate(e, dt){                 // soft push apart from same-kind threats
+  for (const o of Dyn.list){ if (o===e || !o.threat) continue;
+    const dx=e.x-o.x, dy=e.y-o.y, d=Math.hypot(dx,dy);
+    if (d>0 && d<11){ e.x += dx/d*14*dt; e.y += dy/d*14*dt; } }
+}
+const PLAYER_SPD = 78;
+
+const Threats = {
+  updateOne(e, dt){
+    const P = player;
+    const dx = P.x-e.x, dy = P.y-e.y, dist = Math.hypot(dx,dy);
+    e.walkT = e.walkT||0;
+    e.touchCd = Math.max(0, (e.touchCd||0) - dt);
+    e.talkCd  = Math.max(0, (e.talkCd||0) - dt);
+    if (e.scatter>0){ e.scatter-=dt; e.x+=e.svx*dt; e.y+=e.svy*dt; e.svx*=0.9; e.svy*=0.9; return; }
+    if (e.recover>0){ e.recover-=dt; if(e.recover<=0) e.state='idle'; }
+    if (e.sayT>0) e.sayT-=dt;
+
+    const talk = (amt) => { if (e.talkCd<=0){ e.say = Dyn.COMMENTS[(Math.random()*Dyn.COMMENTS.length)|0]; e.sayT=2;
+      e.face = Math.abs(dx)>Math.abs(dy)?(dx>0?'right':'left'):(dy>0?'down':'up');
+      Meter.add(amt,e.x,e.y,true); e.talkCd = 2; } };
+    const touch = (amt) => { if (e.touchCd<=0 && dist<13){ Meter.add(amt,e.x,e.y,false); e.touchCd=0.6; } };
+
+    switch (e.kind){
+      case 'catcaller':
+        if (dist < detRange(60)) talk(1);
+        break;
+      case 'hawker':
+        // steps out of a doorway as she passes on the same side of the street
+        if (dist < detRange(70) && Math.abs(dy) < 26){ moveT(e, P.x, e.y, 30, dt); talk(1); }
+        touch(5);
+        break;
+      case 'filmer':
+        // vision cone in facing dir; +1 tick every 2s while she's inside it
+        { const inCone = dist < detRange(90) && coneHit(e, P.x, P.y);
+          e.filming = inCone;
+          if (inCone && e.talkCd<=0){ Meter.add(1,e.x,e.y,true); e.talkCd = 2; } }
+        break;
+      case 'follower':
+        if (e.state!=='pursue'){ if (dist < detRange(150) && los(e.x,e.y,P.x,P.y)){ e.state='pursue'; e.lose=0; } }
+        else {
+          if (los(e.x,e.y,P.x,P.y)) e.lose=0; else e.lose+=dt;
+          if (e.lose > 4){ e.state='idle'; }
+          else { moveT(e, P.x, P.y, PLAYER_SPD*0.6, dt); talk(1); touch(5); }
+        }
+        break;
+      case 'stalker':
+        moveT(e, P.x, P.y, PLAYER_SPD*0.52, dt); touch(5);   // never loses interest
+        break;
+      case 'crowder':
+        if (dist < detRange(120)){ moveT(e, P.x, P.y, PLAYER_SPD*0.5, dt); separate(e,dt); touch(5); }
+        break;
+      case 'teen':                                            // pack unit; flanks
+        if (dist < detRange(160)){
+          const fx = P.x + (e.flank||0), fy = P.y;
+          moveT(e, fx, fy, PLAYER_SPD*0.7, dt); separate(e,dt); talk(1); touch(5);
+        }
+        break;
+      case 'drunk':
+        e.wt = (e.wt||0) - dt;
+        if (e.wt<=0){ e.wt = 0.8+Math.random(); e.wvx=(Math.random()-0.5)*40; e.wvy=(Math.random()-0.5)*40; }
+        { const b={x:e.x-6+e.wvx*dt,y:e.y-5+e.wvy*dt,fw:12,fh:10}; if(!Collision.blocked(b.x,b.y,12,10)){e.x+=e.wvx*dt;e.y+=e.wvy*dt;} }
+        touch(5);
+        break;
+      case 'grabber':
+        if (e.state==='lunge'){ e.x+=e.lvx*dt; e.y+=e.lvy*dt; e.lt-=dt;
+          if (dist<13 && e.touchCd<=0){ Meter.add(10,e.x,e.y,false); e.touchCd=1; e.state='recover'; e.recover=1.4; }
+          if (e.lt<=0){ e.state='recover'; e.recover=1.4; } }
+        else if (e.state==='tele'){ e.tele-=dt; if (e.tele<=0){ e.state='lunge'; e.lt=0.35;
+          const d=Math.hypot(dx,dy)||1; e.lvx=dx/d*260; e.lvy=dy/d*260; } }
+        else if (dist < detRange(46) && e.recover<=0){ e.state='tele'; e.tele=0.5; }
+        break;
+      case 'scooter': case 'courier': {
+        e.x += e.vx*dt;                               // travels straight along its lane
+        const spanL = homeLeft(e);
+        if (e.vx>0 && e.x > spanL + CONFIG.CHUNK_T*8 + 40) e.x = spanL - 40;
+        if (e.vx<0 && e.x < spanL - 40) e.x = spanL + CONFIG.CHUNK_T*8 + 40;
+        e.warn = (Math.abs(e.x-P.x) < 90 && Math.abs(e.y-P.y) < 20) ? 1 : 0;
+        if (Math.abs(e.x-P.x)<10 && Math.abs(e.y-P.y)<10) touch(5);
+        break; }
+      case 'dogwalker':
+        moveT(e, e.px||e.x, e.py||e.y, 22, dt);
+        // the lead between walker and dog is a moving hazard line
+        { const dogx=e.x+ (e.face==='right'?22:e.face==='left'?-22:0), dogy=e.y+16;
+          e.dogx=dogx; e.dogy=dogy;
+          const onLead = pointSeg(P.x,P.y, e.x,e.y, dogx,dogy) < 6;
+          if (onLead && e.touchCd<=0 && P.invuln<=0){ Meter.add(5,P.x,P.y,false); e.touchCd=0.6; } }
+        if ((e.wt=(e.wt||0)-dt)<=0){ e.wt=2+Math.random()*2; e.px=e.x+(Math.random()-0.5)*80; e.py=e.y+(Math.random()-0.5)*40; }
+        break;
+      case 'whistler':
+        // patrols; whistling alerts every threat within 100px
+        moveT(e, e.px||e.x, e.py||e.y, 34, dt);
+        if ((e.wt=(e.wt||0)-dt)<=0){ e.wt=3; e.px=e.x+(Math.random()-0.5)*120; e.py=e.y+(Math.random()-0.5)*60; }
+        if (dist < detRange(120) && los(e.x,e.y,P.x,P.y) && (e.whCd=(e.whCd||0)-dt)<=0){
+          e.whistle=0.6; e.whCd=4; Audio.blip(1400,0.15);
+          for (const o of Dyn.list) if (o.threat && o!==e && Math.hypot(o.x-e.x,o.y-e.y)<100){
+            if (o.kind==='follower'||o.kind==='crowder'||o.kind==='teen'){ o.state='pursue'; o.lose=0; } }
+        }
+        if (e.whistle>0) e.whistle-=dt;
+        talk(1);
+        break;
+      case 'commuter':                                  // metro surge unit
+        moveT(e, e.tx, e.ty, 55, dt); talk(1); touch(5);
+        e.life -= dt; if (e.life<=0) e.dead=true;
+        break;
+    }
+  },
+};
+function coneHit(e, px, py){
+  const d = { down:[0,1], up:[0,-1], left:[-1,0], right:[1,0] }[e.face||'down'];
+  const vx=px-e.x, vy=py-e.y, len=Math.hypot(vx,vy)||1;
+  const dot = (vx/len)*d[0] + (vy/len)*d[1];
+  return dot > 0.5;                                    // within ~60° cone
+}
+function pointSeg(px,py, ax,ay, bx,by){
+  const dx=bx-ax, dy=by-ay, l2=dx*dx+dy*dy||1;
+  let t=((px-ax)*dx+(py-ay)*dy)/l2; t=Math.max(0,Math.min(1,t));
+  return Math.hypot(px-(ax+dx*t), py-(ay+dy*t));
+}
+
+/* --------------------- CHAPTER-1 PROCEDURAL SPAWNS --------------------- */
+/* threat/item/ally seeds per chunk, scaled by band (distance) + difficulty */
+function chapter1Spawns(cx, cy, template, R, out){
+  const band = cx <= 1 ? 0 : cx <= 4 ? 1 : cx <= 8 ? 2 : 3;   // quiet→busy→market→approach
+  const dens = Difficulty.mul('densityMul') * (typeof STORY_MODE!=='undefined' && STORY_MODE ? 0.45 : 1);
+  const n = Math.round((band===0?0.6 : band===1?1.4 : band===2?2.2 : 1.6) * dens * (cy===0?1:0.6));
+  const pool = {
+    0:['catcaller'],
+    1:['follower','filmer','hawker','hawker','catcaller','scooter'],
+    2:['crowder','crowder','teen','drunk','grabber','filmer','hawker'],
+    3:['stalker','whistler','follower','grabber','catcaller'],
+  }[band];
+  for (let i=0;i<n;i++){
+    const kind = pool[(R(80+i)*pool.length)|0];
+    const x = (4 + R(90+i)*24)*8, y = (R(100+i)<0.5 ? (2+R(110+i)*8) : (21+R(110+i)*8))*8;
+    if (kind==='teen'){ for (let k=0;k<3;k++) out.push({kind:'threat', tkind:'teen', x:x+k*10, y, flank:(k-1)*18}); }
+    else out.push({ kind:'threat', tkind:kind, x, y });
+  }
+  // scooters/couriers ride the avenue
+  if (template==='avenue' || template==='residential_street'){
+    if (R(70) < 0.5*dens) out.push({ kind:'threat', tkind:'scooter', x:-40, y:CONFIG.ROAD_ROWS[1]*8, vx:120 });
+    if (band>=2 && R(71) < 0.4*dens) out.push({ kind:'threat', tkind:'courier', x:CONFIG.CHUNK_T*8+40, y:CONFIG.ROAD_ROWS[3]*8, vx:-150 });
+  }
+  // metro surge from station chunks
+  if (template==='rer_station' || template==='tram_platform'){ out.push({ kind:'metrosurge', x:16*8, y:6*8 }); }
+  // dog walker in parks/residential
+  if ((template==='park'||template==='residential_street') && R(60)<0.5) out.push({ kind:'threat', tkind:'dogwalker', x:12*8, y:24*8 });
+
+  // pickups (lime) — one useful item every few chunks
+  if (R(40) < 0.5){ const powers=['headphones','scarf','umbrella','coffee','samosa','horn'];
+    out.push({ kind:'pickup', power: powers[(R(41)*powers.length)|0], x:(6+R(42)*20)*8, y:(band<2?4:24)*8 }); }
+  // throwables (lime) to defend with
+  for (let i=0;i<2;i++) if (R(50+i)<0.6)
+    out.push({ kind:'throwable', tkind:['crate','bottle','bin','cone'][(R(51+i)*4)|0], x:(3+R(52+i)*26)*8, y:(band<2?5:23)*8 });
+  // aunties ally group (moving safe zone) occasionally
+  if (band>=1 && R(30)<0.25) out.push({ kind:'aunties', x:8*8, y:(CONFIG.ROAD_ROWS[0]-2)*8 });
+}
+
+
+
+/* =====================================================================
+   NOTRE HISTOIRE — a gift for Vaishnavi, from Sameer
+   Their real day, relived: they meet at Gare de Saint-Denis, ride the
+   tram to Porte de Paris, walk to the Stade de France, watch the show,
+   and he walks her home to her mum's — where he asks for a glass of water.
+   Gentle by design: an experience to relive, not a game to lose.
+   ===================================================================== */
+
+const STORY_MODE = true;
+
+/* the four acts of their day */
+const STORY = [
+  { id:1, char:'v', title:'THE MEETING', sub:'Gare de Saint-Denis',
+    card:[ "An ordinary evening in Saint-Denis.",
+           "The city hums, the trams sigh past,",
+           "and Vaishnavi waits at the platform\u2014",
+           "not knowing a stranger is about to",
+           "become the whole rest of her story.",
+           "",
+           "Walk to the station, and meet him\u2026" ],
+    startX: 0*256+128, goalX: 2*256+128, goalName:'GARE DE SAINT-DENIS' },
+  { id:2, char:'s', escort:true, title:'THE JOURNEY', sub:'Tram \u2192 Porte de Paris \u2192 Stade de France',
+    card:[ "One look, and something just... fit.",
+           "Sameer offers his hand, and she takes it",
+           "like she\u2019d been meant to all along.",
+           "The tram carries them to Porte de Paris,",
+           "the whole world softening around them\u2014",
+           "two strangers, already less alone.",
+           "",
+           "Take her safely to the Stade de France." ],
+    startX: 2*256+128, goalX: 10*256+200, goalName:'STADE DE FRANCE' },
+  { id:3, char:'s', special:'concert', title:'THE CONCERT', sub:'Stade de France',
+    card:[ "The lights fall. The bass rises.",
+           "Thousands of people, and yet\u2014",
+           "he only sees her,",
+           "singing every word, eyes shining,",
+           "and he thinks: I never want",
+           "this night to end.",
+           "",
+           "Dance with her. \u2665" ] },
+  { id:4, char:'s', escort:true, special:'ending', title:'THE WAY HOME', sub:'\u2026to her mum\u2019s door',
+    card:[ "The concert fades into a quiet night.",
+           "Streetlights, soft footsteps,",
+           "her shoulder almost touching his.",
+           "He walks her all the way home,",
+           "heart pounding louder than any song,",
+           "gathering the courage to say",
+           "what he\u2019s felt since the platform\u2026" ],
+    startX: 10*256+180, goalX: 0*256+180, goalName:'HER MUM\u2019S HOUSE' },
+];
+
+/* romantic beats for the walk home (Ch.4) — building to the question */
+const HOME_LINES = [
+  { line:'"You know\u2026 even the stadium lights\nwere looking at you tonight."',
+    warm:'😊 "Stop it\u2026 they were for the band." *smiles*', cold:'😐 "That makes no sense."' },
+  { line:'"I didn\u2019t hear a single song.\nI was too busy watching you dance."',
+    warm:'😳 "\u2026idiot. I was watching you too."', cold:'🙄 "You wasted your ticket then."' },
+  { line:'"Funny\u2014 I met you a few hours ago,\nbut it feels like I\u2019ve known you forever."',
+    warm:'🥺 "\u2026I feel it too. Like coming home."', cold:'😶 "It\u2019s just the concert talking."' },
+  { line:'"I think I\u2019ve been looking for you\nfor a really long time, Vaishnavi."',
+    warm:'😊 *goes quiet, holds his hand tighter*', cold:'😅 "You barely know me, Sameer."' },
+  { line:'"I don\u2019t want tonight to be a one-time thing.\nI want all the ordinary days too\u2014with you."',
+    warm:'🥰 "Then don\u2019t let go of my hand."', cold:'😐 "Let\u2019s just get home."' },
+];
+
+/* ---------------------------- FLOW MANAGER ---------------------------- */
+const Flow = {
+  state: 'title',        // title | card | play | concert | dialogue | ending
+  idx: 0,                // current chapter index
+  cardT: 0,
+  concertT: 0, joy: 0,
+  dlgIdx: 0, affinity: 0, dlgAsk:false,
+  fade: 1,               // screen fade for transitions
+
+  chapter(){ return STORY[this.idx]; },
+
+  start(){ this.idx = 0; this.endStart = undefined; this.showCard(); },
+  showCard(){ this.state = 'card'; this.cardT = 0; },
+  beginChapter(){
+    const c = this.chapter();
+    player.char = c.char;                     // who you play
+    player.meter = 8;                         // start calm
+    player.carry = null; player.invuln = 0; player.hopT = 0;
+    player.fx = { headphones:0, scarf:0, umbrella:false, coffee:0, horn:0 };
+    Chapter.state = 'play';
+    Escort.active = !!c.escort;
+    if (c.special === 'concert'){ this.startConcert(); return; }
+    // position & goal
+    player.x = c.startX; player.y = 124;
+    Level.name = c.title; Level.goal = { x:c.goalX, y:124, name:c.goalName };
+    Level.reached = 0;
+    // gentle checkpoints along the route
+    Level.checkpoints = [];
+    const dir = Math.sign(c.goalX - c.startX) || 1;
+    for (let k=1;k<=3;k++) Level.checkpoints.push({ x:c.startX + (c.goalX-c.startX)*k/4, y:124, name:'', hit:false });
+    // spawn-safety
+    World.stream(player.x-128, player.y-128);
+    if (Collision.blocked(player.x-player.fw/2, player.y-player.fh/2, player.fw, player.fh)){
+      for (let r=1;r<=20;r++) for (let dy=-r;dy<=r;dy++) for (let dx=-r;dx<=r;dx++){
+        const nx=player.x+dx*8, ny=player.y+dy*8;
+        if (!Collision.blocked(nx-player.fw/2,ny-player.fh/2,player.fw,player.fh)){ player.x=nx; player.y=ny; r=99; dy=99; break; } }
+    }
+    Camera.snap();
+    if (Escort.active) Escort.spawn();
+    this.state = 'play'; this.fade = 1;
+  },
+  onGoalReached(){
+    const c = this.chapter();
+    if (c.special === 'ending'){ this.state = 'dialogue'; this.dlgIdx = 0; this.dlgAsk = false; return; }
+    // advance to next chapter card
+    this.idx++;
+    if (this.idx >= STORY.length){ this.state = 'ending'; return; }
+    Audio.win(); this.showCard();
+  },
+  startConcert(){ this.state = 'concert'; this.concertT = 60; this.joy = 0;   // 60s of joy
+    player.x = CONFIG.VW/2 + 4*256; player.y = 124; Camera.snap(); Escort.active = true; Escort.spawn(); },
+
+  update(dt){
+    if (this.state === 'card'){ this.cardT += dt; }
+    else if (this.state === 'concert'){
+      this.concertT -= dt; this.joy = Math.min(100, this.joy + 22*dt);
+      Escort.update(dt);
+      if (this.concertT <= 0){ this.idx++; if (this.idx>=STORY.length) this.state='ending'; else { Audio.win(); this.showCard(); } }
+    }
+    if (this.fade > 0) this.fade = Math.max(0, this.fade - dt*1.5);
+  },
+  advanceKey(){
+    if (this.state === 'title'){ this.start(); return; }
+    if (this.state === 'card'){ if (this.cardT > 0.4) this.beginChapter(); return; }
+    if (this.state === 'ending'){ /* stay */ return; }
+  },
+};
+
+/* ------------------------------- ESCORT ------------------------------- */
+/* Vaishnavi walks Sameer's trail (or vice-versa). Never softlocks. */
+const Escort = {
+  active:false, e:null, trail:[],
+  spawn(){ this.trail = []; this.e = { x:player.x-16, y:player.y, face:'down', walkT:0 }; },
+  update(dt){
+    if (!this.active || !this.e) return;
+    this.trail.push({ x:player.x, y:player.y });
+    if (this.trail.length > 24) this.trail.shift();
+    const target = this.trail[0] || player;
+    const dx = target.x - this.e.x, dy = target.y - this.e.y, d = Math.hypot(dx,dy);
+    if (d > 8){
+      const spd = Math.min(120, d*3);
+      const nx = this.e.x + dx/d*spd*dt, ny = this.e.y + dy/d*spd*dt;
+      const b = { x:nx-6, y:ny-5, fw:12, fh:10 };
+      if (!Collision.blocked(b.x, b.y, 12, 10)){ this.e.x = nx; this.e.y = ny; }
+      this.e.face = Math.abs(dx)>Math.abs(dy) ? (dx>0?'right':'left') : (dy>0?'down':'up');
+      this.e.walkT += dt*8;
+    }
+    if (d > 200){ this.e.x = player.x - 16; this.e.y = player.y; }   // never fall behind
+  },
+  draw(){
+    if (!this.active || !this.e) return;
+    const who = player.char === 's' ? 'v' : 's';
+    let img;
+    if (who === 'v') img = SPRITES.vaishnavi.calm[this.e.face].walk[Math.floor(this.e.walkT)%4];
+    else img = SPRITES.sameer[this.e.face].walk[Math.floor(this.e.walkT)%4];
+    blitSprite(img, this.e.x, this.e.y + 5, {});
+  },
+};
+
+/* --------------------------- STORY DIALOGUE --------------------------- */
+function flowPick(warm){
+  Flow.affinity += warm ? 1 : -1;
+  Flow.dlgIdx++;
+  if (Flow.dlgIdx >= HOME_LINES.length){ Flow.dlgAsk = true; }
+  Audio.blip(warm?880:330, 0.1);
+}
+function flowWater(yes){
+  Flow.waterYes = yes; Flow.endStart = undefined; Flow.state = 'ending';
+  if (yes) Audio.win(); else Audio.blip(300,0.3);
+}
+
+
+TileFactory.build();
+Save.load();
+Difficulty.set('CALME');          // gentle by design — this is a gift
+Nav.init();
+Nav.mode = 'ON';
+Level.init();
+player.char = 'v';
+Flow.state = 'title';             // begin at "Notre Histoire"
+Camera.snap();
+
+/* ---- touch / click support for the story screens (she'll play on a phone) ---- */
+function storyTap(clientX, clientY){
+  // resume audio on the first user gesture (browsers block autoplay)
+  try { if (Audio._ac && Audio._ac.state === 'suspended') Audio._ac.resume(); } catch(e){}
+  const rect = cv.getBoundingClientRect();
+  const ny = (clientY - rect.top) / rect.height;      // 0..1 within canvas
+  if (Flow.state === 'title'){ Flow.advanceKey(); }
+  else if (Flow.state === 'card'){ if (Flow.cardT > 0.4) Flow.beginChapter(); }
+  else if (Flow.state === 'dialogue'){
+    // top choice = warm / "oui"; split at the gap between the two boxes
+    if (Flow.dlgAsk) flowWater(ny < 0.83);            // water: yes (top) / later (bottom)
+    else flowPick(ny < 0.77);                         // flirt: warm (top) / cold (bottom)
+  }
+  else if (Flow.state === 'ending'){
+    if (Flow.waterYes === false){ Flow.idx=0; Flow.affinity=0; Flow.waterYes=undefined; Flow.start(); }
+  }
+}
+cv.addEventListener('click', e => storyTap(e.clientX, e.clientY));
+cv.addEventListener('touchstart', e => { if (e.touches[0]) { e.preventDefault(); storyTap(e.touches[0].clientX, e.touches[0].clientY); } }, { passive:false });
+
+/* ============================ MOBILE CONTROLS ============================ */
+(function mobileControls(){
+  const stick = document.getElementById('stick');
+  const knob  = document.getElementById('knob');
+  const bOK   = document.getElementById('bOK');
+  const runInd= document.getElementById('runInd');
+  const fsBtn = document.getElementById('fsBtn');
+  if (!stick) return;
+
+  const resumeAudio = () => { try { if (Audio._ac && Audio._ac.state==='suspended') Audio._ac.resume(); } catch(e){} };
+
+  /* ---- left thumb joystick → 8-dir movement, full tilt = run ---- */
+  let stickId = null, cx0 = 0, cy0 = 0;
+  const clearDirs = () => { for (const d of ['left','right','up','down','run']) Input.setKey(d, false);
+    knob.style.transform = 'translate(0px,0px)'; runInd.style.opacity = 0; };
+  function setFromVec(dx, dy){
+    const r = 46, mag = Math.hypot(dx, dy);
+    const cl = mag > r ? r / mag : 1;
+    const kx = dx * cl, ky = dy * cl;
+    knob.style.transform = `translate(${kx}px,${ky}px)`;
+    const dead = 10;
+    Input.setKey('left',  dx < -dead);
+    Input.setKey('right', dx >  dead);
+    Input.setKey('up',    dy < -dead);
+    Input.setKey('down',  dy >  dead);
+    const running = mag > r * 0.7;
+    Input.setKey('run', running);
+    runInd.style.opacity = running ? 1 : 0;
+  }
+  stick.addEventListener('touchstart', e => { e.preventDefault(); resumeAudio();
+    const t = e.changedTouches[0]; stickId = t.identifier;
+    const rc = stick.getBoundingClientRect(); cx0 = rc.left + rc.width/2; cy0 = rc.top + rc.height/2;
+    setFromVec(t.clientX - cx0, t.clientY - cy0);
+  }, { passive:false });
+  stick.addEventListener('touchmove', e => { e.preventDefault();
+    for (const t of e.changedTouches) if (t.identifier === stickId) setFromVec(t.clientX - cx0, t.clientY - cy0);
+  }, { passive:false });
+  const endStick = e => { for (const t of e.changedTouches) if (t.identifier === stickId){ stickId = null; clearDirs(); } };
+  stick.addEventListener('touchend', endStick);
+  stick.addEventListener('touchcancel', endStick);
+
+  /* ---- OK / ♥ button = advance story + hop in-game ---- */
+  const okOn  = e => { e.preventDefault(); resumeAudio(); Input.setKey('confirm', true); Input.setKey('hop', true); };
+  const okOff = e => { e.preventDefault(); Input.setKey('confirm', false); Input.setKey('hop', false); };
+  bOK.addEventListener('touchstart', okOn, { passive:false });
+  bOK.addEventListener('touchend', okOff);
+  bOK.addEventListener('touchcancel', okOff);
+  bOK.addEventListener('mousedown', okOn);
+  bOK.addEventListener('mouseup', okOff);
+
+  /* ---- fullscreen toggle ---- */
+  function toggleFS(){
+    const el = document.documentElement;
+    if (!document.fullscreenElement && !document.webkitFullscreenElement){
+      (el.requestFullscreen || el.webkitRequestFullscreen || function(){}).call(el);
+      try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape'); } catch(e){}
+    } else {
+      (document.exitFullscreen || document.webkitExitFullscreen || function(){}).call(document);
+    }
+    setTimeout(fitCanvas, 200);
+  }
+  fsBtn.addEventListener('click', e => { e.preventDefault(); resumeAudio(); toggleFS(); });
+  // also try to go fullscreen on the very first tap anywhere (needs a gesture)
+  let didFS = false;
+  const firstTap = () => { if (didFS) return; didFS = true; resumeAudio();
+    if (matchMedia('(pointer:coarse)').matches) toggleFS(); };
+  document.addEventListener('touchend', firstTap, { once:true });
+})();
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
